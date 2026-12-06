@@ -16,11 +16,25 @@ import { NOW_SEC } from './state'
 /** 演示站固定的分享密钥前缀（不是真实签名，只让链接看起来成立） */
 const DEMO_SHARE_SECRET = 'demo-share-secret'
 
+/**
+ * 剪辑项目库的演示工程（仅静态展示用）。
+ * 结构与上游 ProjectSummary 一致：{id, session_id, name, revision, created_at, updated_at}。
+ * 时间戳相对 NOW_SEC 生成，避免"1970 年"这类破绽。
+ */
+const DEMO_PROJECTS = [
+  { id: 101, session_id: 5101, name: '老番茄 8 月 24 日直播 · 精剪版', revision: 12, created_at: NOW_SEC - 86400 * 3, updated_at: NOW_SEC - 3600 * 2 },
+  { id: 102, session_id: 5102, name: '周末游戏实况 · 高能名场面合集', revision: 8, created_at: NOW_SEC - 86400 * 6, updated_at: NOW_SEC - 86400 * 1 },
+  { id: 103, session_id: 5103, name: '王者荣耀排位 · 五杀回放', revision: 5, created_at: NOW_SEC - 86400 * 9, updated_at: NOW_SEC - 86400 * 3 },
+  { id: 104, session_id: null, name: '新品开箱 Vlog · 待复盘', revision: 3, created_at: NOW_SEC - 86400 * 12, updated_at: NOW_SEC - 86400 * 7 },
+  { id: 105, session_id: 5105, name: '天涯明月刀 · 帮派战高光', revision: 21, created_at: NOW_SEC - 86400 * 15, updated_at: NOW_SEC - 86400 * 10 },
+  { id: 106, session_id: null, name: 'DNF 手游 · 副本速通解说', revision: 2, created_at: NOW_SEC - 86400 * 20, updated_at: NOW_SEC - 86400 * 18 },
+]
+
 export const newsyncHandlers: MockHandler[] = [
-  // ---- 剪辑项目库：列表返回空，新建时回一个合法项目 ----
+  // ---- 剪辑项目库：返回一小组演示工程，让真实项目库组件有内容可渲染 ----
   (ctx) => {
     if (ctx.path === '/v1/editor/projects' && ctx.method === 'GET') {
-      return json([])
+      return json(DEMO_PROJECTS)
     }
     if (ctx.path === '/v1/editor/projects' && ctx.method === 'POST') {
       const body = ctx.body ?? {}
