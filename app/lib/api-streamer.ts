@@ -69,8 +69,9 @@ export async function handleResponse(res: Response) {
 		// 可选：清理本地状态/缓存
 		// localStorage.removeItem('token') 等
 
-		// 跳转登录（带回跳）；静态站部署在子路径时用 withBase 补前缀
+		// 跳转登录（带回跳）
 		const returnTo = encodeURIComponent(window.location.pathname + window.location.search);
+		// 跳转登录（带回跳）；静态站部署在子路径时用 withBase 补前缀
 		window.location.href = withBase(`/login?next=${returnTo}`);
 		// 抛错让 SWR 知道失败（别返回 json）
 		throw new Error('Unauthorized');

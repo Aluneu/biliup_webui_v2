@@ -2,9 +2,9 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { mutate } from 'swr'
 import { API_BASE } from './api-streamer'
+import { type Clip, type ClipMode, clipsUrl, clipUrl, refresh, send, sendJson, usePolled } from './clips'
 import { MOCK_ENABLED } from './mock'
 import { placeholderDataUri } from './mock/image'
-import { type Clip, type ClipMode, clipsUrl, clipUrl, refresh, send, sendJson, usePolled } from './clips'
 
 /** 切片封面从哪来（文件存在服务器上，GET /v1/clips/{cid}/cover） */
 export type CoverSource = { source: 'frame'; t_ms: number } | { source: 'upload' } | { source: 'live' }
@@ -120,7 +120,6 @@ export interface PublishBody {
 
 export const queueUrl = (sessionId: number | null) =>
   sessionId === null ? '/v1/publish-jobs' : `/v1/publish-jobs?session=${sessionId}`
-// 演示站：封面 / 缩略图由 `<img src>` 加载，不经过 fetch 拦截器，这里直接用内联 SVG 占位
 export const coverUrl = (clipId: number, nonce: number) =>
   MOCK_ENABLED
     ? placeholderDataUri('切片封面', `clip #${clipId}`, clipId + nonce)

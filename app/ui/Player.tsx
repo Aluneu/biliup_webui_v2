@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react'
 import Artplayer from 'artplayer'
 import artplayerPluginDanmuku from 'artplayer-plugin-danmuku'
 import mpegts from 'mpegts.js'
+import {AbortableFetchLoader,destroyMpegts,type LoaderHooks} from '@/app/lib/mpegts'
 import type { DanmakuFeed, DanmakuFrame } from '@/app/lib/danmaku-feed'
 import { attachLiveBufferControl, type LiveBufferPolicy, RELAY_PROFILES, type StallInfo } from '@/app/lib/live-buffer'
 import type { PreviewLease } from '@/app/lib/preview-lease'
@@ -37,6 +38,9 @@ interface PlayerConfig {
   transport?: LiveTransport
   /** 中转流的缓冲策略；不传用「流畅」档。播放中途换档不重建播放器，下一次 tick 生效 */
   buffer?: LiveBufferPolicy
+  /** External session timeline owns MSE, seeking and the transport controls. */
+  sessionDvr?: boolean
+  credentialed?: boolean
   muted?: boolean
   autoplay?: boolean
   /** 直播流结束 / 被服务端断开（如客户端掉队、录制换直链）时回调，调用方决定是否重连 */
@@ -44,6 +48,8 @@ interface PlayerConfig {
   /** mpegts.js 或探测阶段报错（网络 / 解码），附一句可展示的说明 */
   onError?: (message: string) => void
   onConnecting?: () => void
+  /** Attach file-clock listeners without owning another media element. */
+  onMedia?: (video: HTMLVideoElement) => void
   /** 媒体元素真正开始播放时通知调用方，初始化期间继续显示加载状态 */
   onPlaying?: () => void
   /** 中转流稳态期间缓冲耗尽一次（waiting → playing），调用方据此决定要不要换更深的档 */
@@ -66,112 +72,6 @@ type DanmukuPlugin = ReturnType<ReturnType<typeof artplayerPluginDanmuku>>
 /** 把后端的 RGB 整数转成 CSS 颜色 */
 function rgbInt(color: number): string {
   return `#${(color & 0xffffff).toString(16).padStart(6, '0')}`
-}
-
-/**
- * mpegts.js 的直播拉流 loader：只做一件事——`abort()` 时**一定**中止 fetch。
- *
- * 自带的 FetchStreamLoader 在 Chrome 上处于 buffering 状态时不调 `AbortController.abort()`，
- * 而是等下一个 `read()` 回来再 `reader.cancel()`；解码出错后读取链已经断了，那一次永远等不到，
- * 拉流连接就留在服务端占着该路的预览许可直到刷新页面（真实 Twitch TS 房间连开 4 次就 429）。
- * 这里每次 `open()` 建一个 AbortController，`abort()` 直接调它，其余行为与原 loader 一致
- * （直播不需要 Range，`needStash` 同样为 true）。
- *
- * mpegts.js 把整份播放器配置传给 loader 的构造函数；配置里带了 `onResponse` 就在拿到响应头时回调一次
- * （DVR 回看靠它读 `X-Dvr-Start-Ms`，以及非 2xx 时服务端写的原因）。
- */
-class AbortableFetchLoader extends mpegts.BaseLoader {
-  private controller: AbortController | null = null
-  private received = 0
-  private onResponse: ((res: Response) => void) | null
-  _needStash = true
-
-  constructor(_seekHandler: unknown, config: unknown) {
-    super('abortable-fetch-loader')
-    this.onResponse = (config as LoaderHooks | null)?.onResponse ?? null
-  }
-
-  static isSupported() {
-    return typeof self.fetch === 'function' && typeof self.ReadableStream === 'function'
-  }
-
-  destroy() {
-    if (this.isWorking()) this.abort()
-    super.destroy()
-  }
-
-  open(dataSource: { url: string; withCredentials?: boolean }, range: { from: number; to: number }) {
-    const controller = new AbortController()
-    this.controller = controller
-    this.received = 0
-    this._status = mpegts.LoaderStatus.kConnecting
-    fetch(dataSource.url, {
-      method: 'GET',
-      mode: 'cors',
-      cache: 'no-store',
-      credentials: dataSource.withCredentials ? 'include' : 'same-origin',
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (controller.signal.aborted) return
-        this.onResponse?.(res)
-        if (!res.ok || !res.body) {
-          // 服务端的说明（如 429 是该直播间满了还是进程内满了）在正文里，带给上层原样显示
-          const body = res.ok ? '' : await res.text().catch(() => '')
-          if (controller.signal.aborted) return
-          this._status = mpegts.LoaderStatus.kError
-          // 类型声明里 onError 的第一个参数是 LoaderErrors 接口本身，实际是其中的字符串值
-          this.onError?.(mpegts.LoaderErrors.HTTP_STATUS_CODE_INVALID as unknown as mpegts.LoaderErrors, {
-            code: res.status,
-            msg: body.trim() || res.statusText,
-          })
-          return
-        }
-        const reader = res.body.getReader()
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (controller.signal.aborted) return
-          if (done) {
-            this._status = mpegts.LoaderStatus.kComplete
-            this.onComplete?.(range.from, range.from + this.received - 1)
-            return
-          }
-          this._status = mpegts.LoaderStatus.kBuffering
-          const chunk = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer
-          const byteStart = range.from + this.received
-          this.received += chunk.byteLength
-          this.onDataArrival?.(chunk, byteStart, this.received)
-        }
-      })
-      .catch((e: Error & { code?: number }) => {
-        if (controller.signal.aborted) return
-        this._status = mpegts.LoaderStatus.kError
-        // 服务端结束响应（掉队断开 / 换直链）走 EARLY_EOF，mpegts.js 会把 MSE 收尾成 ended
-        const earlyEof = e.name === 'TypeError' || e.code === 19
-        const kind = earlyEof ? mpegts.LoaderErrors.EARLY_EOF : mpegts.LoaderErrors.EXCEPTION
-        this.onError?.(kind as unknown as mpegts.LoaderErrors, { code: e.code ?? -1, msg: e.message })
-      })
-  }
-
-  abort() {
-    this._status = mpegts.LoaderStatus.kComplete
-    this.controller?.abort()
-    this.controller = null
-  }
-}
-
-/** 随 mpegts.js 配置传给 `AbortableFetchLoader` 的钩子 */
-export interface LoaderHooks {
-  onResponse?: (res: Response) => void
-}
-
-/** 销毁 mpegts.js 实例；`destroy()` 内部清 SourceBuffer 在元素出错后可能抛，拉流已由 loader 的 abort 保证断开。 */
-export function destroyMpegts(player: mpegts.Player) {
-  try {
-    player.destroy()
-  } catch (e) {
-    console.warn('[Player] mpegts.destroy 抛出异常（拉流已断开）', e)
-  }
 }
 
 /** 一条弹幕送进弹幕层：普通弹幕滚动，礼物 / 醒目留言 / 上舰置顶并描边。 */
@@ -547,6 +447,7 @@ export function attachMpegtsDiagnostics(
 }
 
 interface MpegtsOptions {
+  credentialed:boolean
   type: MpegtsType
   isLive: boolean
   transport: LiveTransport
@@ -586,7 +487,7 @@ function playWithMpegts(
   video: HTMLVideoElement,
   url: string,
   art: Artplayer,
-  { type, isLive, transport, buffer, autoplay, onEnded, onError, onStall }: MpegtsOptions
+  { type, isLive, transport, buffer, autoplay, onEnded, onError, onStall, credentialed }: MpegtsOptions
 ) {
   if (!mpegts.isSupported()) {
     art.notice.show = `当前浏览器不支持 MSE，无法播放 ${type}`
@@ -608,9 +509,9 @@ function playWithMpegts(
   const player = mpegts.createPlayer(
     // 直连 CDN 时是跨域请求：cors 模式、不带 cookie（这些 CDN 的 ACAO 是 *，带凭据反而会被拒）；
     // 同源的 /live 走 same-origin 凭据，登录 cookie 照常带上（见 AbortableFetchLoader）
-    { type, url, isLive, cors: true, withCredentials: false },
+    { type, url, isLive, cors: true, withCredentials: credentialed },
     // 直播：不攒 IO 缓冲、源缓冲区用完即清理（长时间观看不涨内存），缓冲深度按取流方式定
-    isLive ? mpegtsLiveConfig(transport) : {}
+    isLive ? mpegtsLiveConfig(transport) : { customLoader: AbortableFetchLoader, accurateSeek: true }
   )
   artWithMpegts.mpegts = player
   const detachDiagnostics = attachMpegtsDiagnostics(video, player, () => onEnded?.(), (message) => onError?.(message))
@@ -661,12 +562,15 @@ const Players: React.FC<PlayerConfig> = ({
   isLive = false,
   transport = 'relay',
   buffer,
+  sessionDvr = false,
+  credentialed = false,
   muted = false,
   autoplay = isLive,
   onEnded,
   onError,
   onConnecting,
   onPlaying,
+  onMedia,
   onStall,
   danmaku,
   lease,
@@ -678,10 +582,15 @@ const Players: React.FC<PlayerConfig> = ({
   const danmakuFeed = danmaku?.feed ?? null
   const danmakuFontSize = danmaku?.fontSize ?? 22
   // 回调与缓冲策略放进 ref：父组件每次渲染传入的新函数 / 中途换档都不应重建播放器
-  const callbacksRef = useRef({ onEnded, onError, onConnecting, onPlaying, onStall })
+  const mutedRef = useRef(muted)
+  useEffect(() => {
+    mutedRef.current = muted
+    if (playerRef.current) playerRef.current.muted = muted
+  }, [muted])
+  const callbacksRef = useRef({ onEnded, onError, onConnecting, onPlaying, onMedia, onStall })
   const bufferRef = useRef<LiveBufferPolicy>(buffer ?? RELAY_PROFILES.smooth)
   useEffect(() => {
-    callbacksRef.current = { onEnded, onError, onConnecting, onPlaying, onStall }
+    callbacksRef.current = { onEnded, onError, onConnecting, onPlaying, onMedia, onStall }
     bufferRef.current = buffer ?? RELAY_PROFILES.smooth
   })
 
@@ -702,12 +611,15 @@ const Players: React.FC<PlayerConfig> = ({
       const base = {
         container,
         url: playUrl,
-        autoSize: !isLive,
-        fullscreen: true,
-        fullscreenWeb: true,
+        ...(credentialed ? {moreVideoAttr: { crossOrigin: 'use-credentials' }} : {}),
+        autoSize: !isLive && !credentialed,
+        fullscreen: !sessionDvr,
+        fullscreenWeb: !sessionDvr,
         autoOrientation: true,
         isLive,
-        muted,
+        ...(isLive ? { mutex: false } : {}),
+        ...(isLive || credentialed ? { theme: '#6adcc2', backdrop: false } : {}),
+        muted: mutedRef.current,
         autoplay,
         plugins: danmakuCapable
           ? [
@@ -731,7 +643,9 @@ const Players: React.FC<PlayerConfig> = ({
       const onStallCb = (info: StallInfo) => callbacksRef.current.onStall?.(info)
       const bufferPolicy = () => bufferRef.current
       try {
-        if (mediaType === 'hls') {
+        if (sessionDvr) {
+          playerRef.current = new Artplayer({ ...base, type: 'dvr', hotkey: false, customType: { dvr: () => {} } })
+        } else if (mediaType === 'hls') {
           const options: HlsOptions = { autoplay, onEnded: onEndedCb, onError: onErrorCb }
           playerRef.current = new Artplayer({
             ...base,
@@ -763,6 +677,7 @@ const Players: React.FC<PlayerConfig> = ({
           })
         } else if (mediaType) {
           const options: MpegtsOptions = {
+            credentialed,
             type: mediaType,
             isLive,
             transport,
@@ -783,8 +698,9 @@ const Players: React.FC<PlayerConfig> = ({
         } else {
           playerRef.current = new Artplayer(base)
         }
+        callbacksRef.current.onMedia?.(playerRef.current.video)
         container.querySelector('video')?.addEventListener('playing', onPlayingCb, { once: true })
-        if (mediaType !== 'flv' && mediaType !== 'mpegts') {
+        if (!sessionDvr && mediaType !== 'flv' && mediaType !== 'mpegts') {
           container.querySelector('video')?.addEventListener('error', () => {
             const video = container.querySelector('video')
             onErrorCb(describeVideoError(video?.error ?? null, codecs))
@@ -797,7 +713,7 @@ const Players: React.FC<PlayerConfig> = ({
     }
 
     const declared: LiveType | null = type ?? (url.endsWith('.flv') ? 'flv' : null)
-    if (declared || !isLive) {
+    if (sessionDvr || declared || !isLive) {
       create(declared)
     } else {
       probeLiveType(playUrl).then(create, (error: unknown) => {
@@ -814,7 +730,7 @@ const Players: React.FC<PlayerConfig> = ({
       }
       leased?.release()
     }
-  }, [url, height, width, type, codecs, isLive, transport, muted, autoplay, danmakuCapable, danmakuFontSize, lease])
+  }, [url, height, width, type, codecs, isLive, transport, sessionDvr, credentialed, autoplay, danmakuCapable, danmakuFontSize, lease])
 
   // 弹幕开关：有 feed → 订阅本路、显示弹幕层；没有 → 退订、隐藏。不重建播放器。
   // 播放器可能还在探测 Content-Type（异步创建），所以轮询等到实例出现再挂。
@@ -858,7 +774,7 @@ const Players: React.FC<PlayerConfig> = ({
     codecs,
     isLive,
     transport,
-    muted,
+    credentialed,
     autoplay,
     danmakuCapable,
     danmakuFontSize,

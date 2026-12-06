@@ -317,6 +317,8 @@ function nodeView(row: NodeRow): FleetNode {
     summary,
     assigned_rooms: assignedRooms(row.id),
     samples: row.online ? sampleSeries(row.id * 3 + 1, (summary.cpu?.logical ?? 8) * 2.4, rx, tx) : [],
+    // v1.3.8 新增：演示站节点不信任房间设置覆盖
+    trust_room_settings: false,
   }
 }
 
@@ -331,6 +333,7 @@ function nodeById(id: number): NodeRow | undefined {
 const rooms: FleetRoom[] = [
   {
     id: 41,
+    auto_node: false,
     url: 'https://live.bilibili.com/77330',
     remark: '老番茄',
     filename_prefix: '{streamer}%Y-%m-%dT%H_%M_%S',
@@ -359,6 +362,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 42,
+    auto_node: false,
     url: 'https://live.bilibili.com/21548251',
     remark: '影视飓风',
     filename_prefix: '{streamer}_{title}',
@@ -387,6 +391,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 43,
+    auto_node: false,
     url: 'https://www.douyu.com/12345',
     remark: '水友赛直播间',
     filename_prefix: '{streamer}_{title}',
@@ -416,6 +421,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 44,
+    auto_node: false,
     url: 'https://www.huya.com/880001',
     remark: '午夜琴房',
     filename_prefix: '{streamer}%Y-%m-%dT%H_%M_%S',
@@ -444,6 +450,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 45,
+    auto_node: false,
     url: 'https://www.twitch.tv/demo_cat',
     remark: '猫猫台',
     filename_prefix: '{streamer}_{title}',
@@ -472,6 +479,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 46,
+    auto_node: false,
     url: 'https://www.youtube.com/@demo-channel/live',
     remark: '海外观察',
     filename_prefix: '{streamer}%Y-%m-%dT%H_%M_%S',
@@ -500,6 +508,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 47,
+    auto_node: false,
     url: 'https://live.bilibili.com/123456',
     remark: '周末电台',
     filename_prefix: '{streamer}%Y-%m-%dT%H_%M_%S',
@@ -528,6 +537,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 48,
+    auto_node: false,
     url: 'https://live.bilibili.com/99999',
     remark: '小众音乐人',
     filename_prefix: '{streamer}_{title}',
@@ -557,6 +567,7 @@ const rooms: FleetRoom[] = [
   {
     // 节点标签是分派之后才收紧的：房间不自动挪走，只在列表里标「标签不满足」
     id: 49,
+    auto_node: false,
     url: 'https://live.bilibili.com/60123',
     remark: '英雄联盟赛事',
     filename_prefix: '{streamer}%Y-%m-%dT%H_%M_%S',
@@ -585,6 +596,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 50,
+    auto_node: false,
     url: 'https://www.douyu.com/93589',
     remark: '深夜连线',
     filename_prefix: '{streamer}_{title}',
@@ -614,6 +626,7 @@ const rooms: FleetRoom[] = [
   {
     // 从离线的 backup-sh-03 迁回「本机」，等它上线确认释放
     id: 51,
+    auto_node: false,
     url: 'https://www.twitch.tv/demo_return',
     remark: '海外测试台',
     filename_prefix: '{streamer}%Y-%m-%dT%H_%M_%S',
@@ -642,6 +655,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 52,
+    auto_node: false,
     url: 'https://live.bilibili.com/88888',
     remark: '本地测试台',
     filename_prefix: '{streamer}_{title}',
@@ -671,6 +685,7 @@ const rooms: FleetRoom[] = [
   // ---- 新增的 4 路录制中房间（与 state.ts 里 id 9~12 对应），让节点上的「录制中」计数与概览一致 ----
   {
     id: 53,
+    auto_node: false,
     url: 'https://live.bilibili.com/445566',
     remark: '阿神解说',
     filename_prefix: '{streamer}%Y-%m-%dT%H_%M_%S',
@@ -699,6 +714,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 54,
+    auto_node: false,
     url: 'https://www.huya.com/990012',
     remark: '厨房里的老陈',
     filename_prefix: '{streamer}%Y-%m-%dT%H_%M_%S',
@@ -727,6 +743,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 55,
+    auto_node: false,
     url: 'https://live.douyin.com/73312299',
     remark: '小满的深夜电台',
     filename_prefix: '{streamer}_{title}',
@@ -755,6 +772,7 @@ const rooms: FleetRoom[] = [
   },
   {
     id: 56,
+    auto_node: false,
     url: 'https://www.twitch.tv/demo_esports',
     remark: 'ESL 赛事转播',
     filename_prefix: '{streamer}_{title}',
@@ -1717,7 +1735,7 @@ const roomsHandler: MockHandler = (ctx) => {
 
   if (path === '/v1/fleet/rooms') {
     if (method === 'GET') {
-      const payload: FleetRooms = { now: nowMs(), rooms: rooms.map(roomView) }
+      const payload: FleetRooms = { now: nowMs(), rooms: rooms.map(roomView), controller_name: '演示站' }
       return json(payload)
     }
     if (method === 'POST') return createRoom(ctx)
@@ -1814,6 +1832,7 @@ function createRoom(ctx: MockCtx): Response {
   const created = nowMs()
   const paused = input.paused === true
   const room: FleetRoom = {
+    auto_node: input.auto_node === true,
     id: nextId(rooms),
     url,
     remark: str(input.remark) || url,

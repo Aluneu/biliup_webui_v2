@@ -207,6 +207,12 @@ curl -L https://codeload.github.com/biliup/biliup/tar.gz/refs/heads/master -o /t
 mkdir -p /tmp/biliup-master && tar -xzf /tmp/biliup.tgz -C /tmp/biliup-master --strip-components=1
 rsync -a /tmp/biliup-master/app/ app/
 rsync -a /tmp/biliup-master/public/ public/
+# v1.3.5 起编辑器还依赖这些目录/脚本，v1.3.8 同步必须一起带上：
+rsync -a /tmp/biliup-master/resources/ resources/
+rsync -a /tmp/biliup-master/schemas/ schemas/
+rsync -a /tmp/biliup-master/licenses/ licenses/
+cp /tmp/biliup-master/scripts/prepare-editor.mjs /tmp/biliup-master/scripts/prepare-danmaku-preview.mjs scripts/
+cp /tmp/biliup-master/package.json package.json   # 保留新增依赖与 prepare/postbuild 脚本
 
 # 2) 恢复演示站适配（每次同步都得重做）
 #    a. mock 层：app/lib/mock/ 与 app/lib/nav.tsx、demo-auth.ts 不受上游覆盖影响，
@@ -217,8 +223,12 @@ rsync -a /tmp/biliup-master/public/ public/
 #    d. api-streamer.ts 顶部恢复 installMockFetch() 调用与 withBase 跳转
 ```
 
-同步后务必 `npm run build` + `pwsh -File scripts/shots.ps1` 逐页看一遍：新页面通常会调用
+同步后务必 `npm install` + `npm run build` + `pwsh -File scripts/shots.ps1` 逐页看一遍：新页面通常会调用
 新接口，`mock/` 里没实现的会返回 404，页面显示空态（不会崩）。
+
+v1.3.8 同步说明：剪辑台 `/workbench` 与项目库 `/workbench/projects` 故意保留为占位页
+（编辑器依赖 62 条 `/v1/editor/*` 真实接口，mock 只能给空数据）；`/v1/outputs/*`、
+`/v1/sessions/{id}/share`、`/v1/shared/*` 的最小 mock 在 `app/lib/mock/newsync.ts`。
 
 ---
 

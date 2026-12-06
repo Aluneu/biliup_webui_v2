@@ -92,9 +92,6 @@ export function formatRate(bytesPerSec: number | null | undefined): string | nul
 /**
  * 直播间的封面 / 头像同源代理地址。封面在未开播时也尝试本地缓存与平台房间信息。
  * 带上原始地址的短哈希作查询参数:封面换了(新一场直播)浏览器就不会沿用旧缓存。
- *
- * 演示站：`<img src>` 不会经过 fetch 拦截器，指向 /v1/... 只会得到 404 破图，
- * 所以这里直接返回内联 SVG（data URI），首屏即有画面。
  */
 export function liveImageUrl(
   id: number,

@@ -37,7 +37,7 @@ export const ME = {
 
 export function statusPayload() {
   return {
-    version: 'v1.3.4',
+    version: 'v1.3.8',
     downloader: 'mesio',
     uploader: 'biliup-rs',
     config_path: '/opt/biliup/config.toml',
@@ -87,7 +87,7 @@ export const coreHandlers: MockHandler[] = [
   // 版本信息（页脚 / 更新日志）
   (ctx) =>
     ctx.method === 'GET' && ctx.path === '/v1/version'
-      ? json({ version: 'v1.3.4', commit: 'demo' })
+      ? json({ version: 'v1.3.8', commit: 'demo' })
       : undefined,
 ]
 

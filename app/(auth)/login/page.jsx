@@ -6,8 +6,6 @@ import { IconSemiLogo, IconFeishuLogo, IconHelpCircle, IconBell } from '@douyinf
 import styles from './index.module.scss';
 import {apiFetch} from "../../lib/api-streamer";
 import {resolveLoginDestination} from "../../lib/login-redirect";
-import {withBase} from "../../lib/nav";
-import {markSignedIn} from "../../lib/demo-auth";
 import useSWR from "swr";
 
 const fetcher = (url) => apiFetch(url).then(res => {
@@ -19,8 +17,7 @@ const fetcher = (url) => apiFetch(url).then(res => {
 
 const Component = () => {
     const [username, setUsername] = useState('biliup');
-    // 演示站：密码预填，点「登录」即可进入（真实 biliup 这里必须输入正确密码）
-    const [password, setPassword] = useState('biliup');
+    const [password, setPassword] = useState('');
     const [remember, setRemember] = useState(false);
     const [loading, setLoading] = useState(false);
     const formApi = useRef(null);
@@ -68,8 +65,6 @@ const Component = () => {
 
             if (response.ok) {
                 Toast.success(isRegisterMode ? '注册成功' : '登录成功');
-                // 演示站：登录态只存在本地，主布局靠它做守卫
-                markSignedIn(username.trim() || 'demo');
                 const urlParams = new URLSearchParams(window.location.search);
                 const nextPath = urlParams.get('next');
                 if (nextPath) {
@@ -79,7 +74,7 @@ const Component = () => {
                         return;
                     }
                 }
-                window.location.assign(withBase('/'));
+                window.location.assign('/');
             } else {
                 const result = await response.json();
                 Toast.error(result.message || (isRegisterMode ? '注册失败' : '登录失败'));
@@ -113,7 +108,7 @@ const Component = () => {
                 <div className={styles.login}>
                     <div className={styles.component66}>
                         <img
-                            src={withBase('/logo.png')}
+                            src="/logo.png"
                             className={styles.logo}
                             alt="logo"
                         />
@@ -150,7 +145,7 @@ const Component = () => {
                                 autoComplete={isRegisterMode ? "new-password" : "current-password"}
                                 fieldStyle={{ padding: 0 }}
                                 className={styles.formField}
-                                initValue={password}
+                                value={password}
                                 onChange={setPassword}
                             />
                             {isRegisterMode && (
@@ -195,21 +190,6 @@ const Component = () => {
                                 <code style={{ margin: '0 4px' }}>biliup user reset-password 用户名</code>
                             </div>
                         )}
-                        <div
-                            style={{
-                                marginTop: '18px',
-                                padding: '10px 12px',
-                                borderRadius: 8,
-                                background: 'var(--semi-color-fill-0)',
-                                color: 'var(--semi-color-text-1)',
-                                fontSize: '13px',
-                                lineHeight: 1.7,
-                                textAlign: 'left',
-                            }}
-                        >
-                            <strong>演示站</strong>：这是 biliup 前端界面的纯静态演示，<strong>输入任意账号密码即可登录</strong>
-                            （推荐直接回车）。页面里的直播间、场次、压制任务、节点等数据都是浏览器内生成的假数据。
-                        </div>
                         {isRegisterMode && (
                             <div style={{ marginTop: '16px', textAlign: 'center', color: 'var(--semi-color-text-2)' }}>
                                 <span style={{ fontSize: '14px' }}>

@@ -74,3 +74,8 @@ cilps/
 
 # 本地自检用：scripts/shots.ps1 生成的逐页截图
 /shots/
+
+# 上游 v1.3.8 在构建时生成，不入库
+/public/editor-workers/
+/resources/editor/export-runtime.js
+/app/lib/editor/core/timeline/builtin-modules.ts

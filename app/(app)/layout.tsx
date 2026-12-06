@@ -1,11 +1,12 @@
 'use client'
 import './bg-global.css'
 import { useGlobalBackgroundInit } from '../lib/useGlobalBackground'
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import Link from '@/app/lib/nav'
-import { usePathname } from 'next/navigation'
-import { withBase } from '@/app/lib/nav'
+import { usePathname, useSearchParams } from 'next/navigation'
+import { useRouter, withBase } from '@/app/lib/nav'
+import { isSignedIn, markSignedIn, signOut } from '../lib/demo-auth'
 import Image from 'next/image'
 import useSWR from 'swr'
 import { API_BASE, fetcher } from '../lib/api-streamer'
@@ -18,8 +19,8 @@ import { useLocalStorageValue, useSystemTheme, useTheme } from '../lib/utils'
 import { formatVersion } from '../lib/status'
 import { SLOW_REFRESH_MS } from '../lib/use-dashboard'
 import { useIsMobile } from '../lib/useIsMobile'
-import { isSignedIn, markSignedIn, signOut } from '../lib/demo-auth'
 import styles from './layout.module.scss'
+import WorkbenchNavigation from '../ui/WorkbenchNavigation'
 
 /* ============ 导航信息架构:5 组 10 项,按当前角色的权限点过滤 ============ */
 
@@ -53,6 +54,12 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
         label: '概览',
         icon: <Ic d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />,
       },
+      {
+        href: '/monitor',
+        perm: 'preview.view',
+        label: '监控大屏',
+        icon: <Ic d="M3 4h18v13H3zM8 21h8M12 17v4" extra="M7 8h3v3H7zM14 8h3v3h-3z" />,
+      },
     ],
   },
   {
@@ -65,17 +72,23 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
         icon: <Ic d="M3 6h13v12H3zM16 9.5l5-2.5v10l-5-2.5" />,
       },
       {
+        href: '/sessions',
+        perm: 'file.view',
+        label: '媒体库',
+        icon: <Ic d="M3 5h3v15H3zM9 5h3v15H9zM14 6l3-1 4 14-3 1z" />,
+      },
+      {
         href: '/workbench',
         perm: 'file.view',
         label: '剪辑台',
-        activeOn: ['/replay'],
         icon: <Ic d="M6 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6z" extra="M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12" />,
       },
       {
-        href: '/renders',
+        href: '/outputs',
         perm: 'file.view',
-        label: '压制任务',
-        icon: <Ic d="M4 5h16v14H4z" extra="M8 9h8M8 13h5M8 16h3" />,
+        label: '压制与导出',
+        activeOn: ['/renders'],
+        icon: <Ic d="M4 3h16v18H4zM4 8h16M4 16h16M8 3v5M16 3v5M8 16v5M16 16v5" />,
       },
     ],
   },
@@ -105,6 +118,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: '设置',
     items: [
+      { href: '/runtime', perm: 'streamer.view', label: '运行状态', icon: <Ic d="M3 12h4l3-8 4 16 3-8h4" /> },
       {
         href: '/dashboard',
         perm: 'config.view',
@@ -116,12 +130,6 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: '系统',
     items: [
-      {
-        href: '/logviewer',
-        perm: 'log.view',
-        label: '实时日志',
-        icon: <Ic d="M4 5h16M4 12h16M4 19h10" extra="M18 15l3 3-3 3" />,
-      },
       {
         href: '/status',
         perm: 'streamer.view',
@@ -146,11 +154,13 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
 
 /** 不在侧栏里、但同样需要权限的子页面（按前缀匹配，先匹配到的生效） */
 const EXTRA_PAGE_PERMS: { prefix: string; perm: Permission }[] = [
+  { prefix: '/runtime/logs', perm: 'log.view' },
+  { prefix: '/logviewer', perm: 'log.view' },
   { prefix: '/nodes', perm: 'streamer.view' },
-  { prefix: '/live', perm: 'preview.view' },
   { prefix: '/upload-manager/add', perm: 'template.edit' },
   { prefix: '/upload-manager/edit', perm: 'template.edit' },
-  { prefix: '/replay', perm: 'file.view' },
+  { prefix: '/renders', perm: 'file.view' },
+  { prefix: '/outputs', perm: 'file.view' },
 ]
 
 const matches = (pathname: string, href: string) =>
@@ -198,6 +208,21 @@ function initialOf(name: string) {
 const SIDER_KEY = 'biliup_sider_collapsed'
 
 export default function Layout({ children }: { children: React.ReactNode }) {
+  return usePathname() === '/replay'
+    ? <Suspense><ReplayLayout>{children}</ReplayLayout></Suspense>
+    : <AppLayout>{children}</AppLayout>
+}
+
+// Public share links are standalone; every member playback mode belongs to its normal workspace.
+function ReplayLayout({ children }: { children: ReactNode }) {
+  const q = useSearchParams()
+  if (q.has('share')) return <>{children}</>
+  const area = q.has('streamer') || q.get('view') === 'live' ? '/streamers'
+    : q.has('output') ? '/outputs' : '/sessions'
+  return <AppLayout area={area} permission={area === '/streamers' ? 'preview.view' : undefined}>{children}</AppLayout>
+}
+
+function AppLayout({ children, area, permission }: { children: ReactNode; area?: string; permission?: Permission }) {
   const pathname = usePathname()
   const isMobile = useIsMobile()
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -214,6 +239,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   // `?__login=1` 是给截图 / 分享链接用的快捷入口：自动写入登录标记再继续，省一次登录点击。
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has('__login')) markSignedIn()
+  }, [])
+
+  useEffect(() => {
     if (!isSignedIn()) window.location.replace(withBase('/login'))
   }, [])
 
@@ -345,7 +373,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
   // 折叠偏好持久化:localStorage 是数据源,首屏(SSR / 水合)按未折叠渲染,水合后自动切到已保存的值
   const [siderPref, setSiderPref] = useLocalStorageValue(SIDER_KEY)
-  const collapsed = siderPref === '1'
+  // Give the media library a TV-style rail only when the user has no explicit sidebar preference.
+  const collapsed = siderPref === null ? pathname === '/sessions' : siderPref === '1'
   const toggleCollapsed = () => setSiderPref(collapsed ? '0' : '1')
 
   // 主题:同上,未保存过时为 auto
@@ -366,21 +395,25 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const navCollapsed = !isMobile && collapsed
 
   const isActive = (item: NavItem) =>
-    matches(pathname, item.href) || !!item.activeOn?.some((href) => matches(pathname, href))
+    matches(area ?? pathname, item.href) || !!item.activeOn?.some((href) => matches(pathname, href))
 
   // 权限未加载完时整组菜单先不过滤（全部都是公开的静态页面，数据接口本身有后端拦截），
   // 避免每次进页面侧栏闪一下
   const { me, error: meError, can } = useMe()
+  const router = useRouter()
+  const closedRooms = !!me?.fleet_mode && matches(pathname, '/streamers')
+  useEffect(() => { if (closedRooms) router.replace('/nodes?tab=rooms') }, [closedRooms, router])
   const visibleGroups = me
     ? NAV_GROUPS.map((group) => ({
         ...group,
-        items: group.items.filter(item => can(item.perm)),
+        items: group.items.filter(item => !(me.fleet_mode && item.href === '/streamers') && (can(item.perm)||(item.href==='/runtime'&&can('log.view'))))
+          .map(item=>item.href==='/runtime'&&!can('streamer.view')?{...item,href:'/runtime/logs'}:item),
       })).filter((group) => group.items.length > 0)
     : NAV_GROUPS.map((group) => ({
         ...group,
-        items: group.items.filter((item) => item.perm !== 'user.manage'),
+        items: group.items.filter((item) => item.perm !== 'user.manage' && item.href !== '/streamers'),
       }))
-  const requiredPerm = pagePermission(pathname)
+  const requiredPerm = permission ?? pagePermission(area ?? pathname)
   const denied = !!me && !!requiredPerm && !can(requiredPerm)
   // 需要权限的页面一律等权限加载完再渲染：前端不假设哪个权限点人人都有，
   // 免得没有权限的人先发出一串注定 403 的请求。/v1/me 有缓存，只有首次进入会等
@@ -479,6 +512,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               {!navCollapsed && <div className={styles.groupTitle}>{group.title}</div>}
               {group.items.map((item) => {
                 const active = isActive(item)
+                if (item.href === '/workbench') return <WorkbenchNavigation key={item.href} icon={item.icon}
+                  collapsed={navCollapsed} expand={() => setSiderPref('0')} onNavigate={() => isMobile && setMobileNavOpen(false)} />
                 return (
                   <Link
                     key={item.href}
@@ -568,7 +603,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       </aside>
 
       <main className={styles.main} inert={isMobile && mobileNavOpen} aria-hidden={isMobile && mobileNavOpen ? true : undefined}>
-        {pending ? (
+        {pending || closedRooms ? (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <Spin size="large" />
           </div>

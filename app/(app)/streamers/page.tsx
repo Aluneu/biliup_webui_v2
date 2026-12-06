@@ -42,12 +42,14 @@ import {
 import { platformName, streamerStatusTag } from '@/app/lib/status'
 import { hookStepListToForm, formListToHookStep } from '@/app/lib/postprocessor'
 import {
+  canPreview,
   timeAgo,
   formatRate,
   liveImageUrl,
   STREAMERS_REFRESH_MS,
 } from '@/app/lib/use-dashboard'
 import StreamerCard, { LiveAvatar } from '@/app/ui/StreamerCard'
+import { LivePreviewButton } from '@/app/ui/LivePreview'
 import { CardRateSwitch } from '@/app/ui/LiveRateChart'
 import PageHeader from '../components/PageHeader'
 import { pairLabel, pairPeer, useMe } from '@/app/lib/use-me'
@@ -103,7 +105,7 @@ export default function StreamersPage() {
   // 批量操作至少要能暂停或删除其一，否则连勾选框都不显示
   const canBatch = canEdit || canControl
   // 本机加入了控制面时，控制面分派下来的直播间只读（后端对它们的增删改返回 409）
-  const fleet = me?.fleet_node
+  const fleet = me?.fleet_mode ? me.fleet_node : undefined
   const managedIds = useMemo(() => new Set(fleet?.streamers ?? []), [fleet])
   const managedHint = fleet
     ? fleet.local
@@ -247,7 +249,7 @@ export default function StreamersPage() {
   }
 
   // 常用编辑直接显示，其余操作通过点击菜单打开；同一时刻只挂载一个配置面板。
-  const hasActions = canEdit || canControl || canHooks
+  const hasActions = canEdit || canControl || canHooks || can('file.view')
   const renderActions = (item: LiveStreamerEntity) => {
     if (!hasActions) return null
     const locked = managedIds.has(item.id)
@@ -269,14 +271,15 @@ export default function StreamersPage() {
           ) : canControl ? (
             <Button theme="light" icon={paused ? <IconPlay /> : <IconPause />} disabled={disabled}
               onClick={() => togglePause(item)}>{paused ? '恢复监控' : '暂停监控'}</Button>
-          ) : (
+          ) : canHooks ? (
             <Button theme="light" icon={<IconWrench />} disabled={disabled}
               onClick={() => setOverrideTarget({ item, panel: 'plugin' })}>配置覆写</Button>
-          )}
-          {(canEdit || canHooks) && <Dropdown trigger="click" position="bottomRight"
+          ) : null}
+          {(canEdit || canHooks || can('file.view')) && <Dropdown trigger="click" position="bottomRight"
             visible={openActionId === item.id}
             onVisibleChange={visible => setOpenActionId(visible ? item.id : null)} render={
             <Dropdown.Menu>
+              {can('file.view') && <Dropdown.Item icon={<IconVideoListStroked />} onClick={()=>{setOpenActionId(null);router.push(`/sessions?streamer=${item.id}`)}}>媒体库</Dropdown.Item>}
               {canEdit && canControl && (
                 <Dropdown.Item icon={paused ? <IconPlay /> : <IconPause />} disabled={disabled}
                   onClick={() => { setOpenActionId(null); void togglePause(item) }}>{paused ? '恢复监控' : '暂停监控'}</Dropdown.Item>
@@ -296,7 +299,7 @@ export default function StreamersPage() {
               )}
             </Dropdown.Menu>
           }>
-            <Button theme="light" icon={<IconMore />} disabled={disabled} title="更多"
+            <Button theme="light" icon={<IconMore />} disabled={busy || actionBusy !== null} title="更多"
               aria-label={`更多操作：${item.remark || item.url}`} />
           </Dropdown>}
         </SplitButtonGroup>
@@ -526,6 +529,9 @@ export default function StreamersPage() {
                             <div className={styles.cellNameRow}>
                               {avatarSrc ? <LiveAvatar key={avatarSrc} src={avatarSrc} /> : null}
                               <div className={styles.cellName}>{item.remark || item.url}</div>
+                              {can('preview.view') && canPreview(item) && (
+                                <LivePreviewButton streamer={item} theme="borderless" />
+                              )}
                             </div>
                             {info?.title ? (
                               <div className={styles.cellSub}>{info.title}</div>

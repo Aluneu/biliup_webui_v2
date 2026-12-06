@@ -28,6 +28,7 @@ export default function FleetRevokedBanner({
   linkToStreamers?: boolean
 }) {
   const { me, can } = useMe()
+  const showStreamers = linkToStreamers && !me?.fleet_mode
   const busy = useRef(false)
   const [pending, setPending] = useState<'resume' | 'dismiss' | null>(null)
   const revoked = me?.fleet_revoked
@@ -76,7 +77,7 @@ export default function FleetRevokedBanner({
                 : '确认控制面不会再让别的节点录它们后，点「全部恢复」，或在「直播管理」里标着「待恢复」的直播间上逐个恢复。'
               : '需要有「启停录制」权限的用户确认后恢复。'}
           </div>
-          {canControl || linkToStreamers ? (
+          {canControl || showStreamers ? (
             <Space wrap style={{ marginTop: 10 }}>
               {canControl ? (
                 <>
@@ -91,7 +92,7 @@ export default function FleetRevokedBanner({
                   </Popconfirm>
                   <Popconfirm
                     title="只关闭这条提示？"
-                    content="直播间保持暂停，之后在「直播管理」里逐个恢复。暂停不再跨重启保留：本机重启后它们会照常录制。"
+                    content="直播间保持暂停，重启后也不会自动恢复。之后可在「直播管理」里逐个恢复。"
                     onConfirm={() => act('dismiss')}
                   >
                     <Button size="small" loading={pending === 'dismiss'} disabled={pending !== null}>
@@ -100,7 +101,7 @@ export default function FleetRevokedBanner({
                   </Popconfirm>
                 </>
               ) : null}
-              {linkToStreamers ? (
+              {showStreamers ? (
                 <Link href="/streamers" prefetch={false}>
                   去直播管理 →
                 </Link>

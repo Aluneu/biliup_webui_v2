@@ -1,75 +1,33 @@
-'use client'
-import { Suspense } from 'react'
-import { usePathname, useSearchParams } from 'next/navigation'
-import { Spin, Tabs, TabPane } from '@douyinfe/semi-ui'
-import { IconScissors } from '@douyinfe/semi-icons'
-import { type WorkbenchTab, parseWorkbenchTab } from '@/app/lib/workbench'
-import PageHeader from '../components/PageHeader'
-import LiveMonitor from '@/app/ui/LiveMonitor'
-import SessionsTab from './SessionsTab'
-import FilesTab from './FilesTab'
-import dc from '@/app/ui/data-card.module.scss'
-import styles from './page.module.scss'
+import Link from '@/app/lib/nav'
+
+const card: React.CSSProperties = {
+  maxWidth: 640,
+  margin: '8vh auto',
+  padding: 32,
+  borderRadius: 12,
+  border: '1px solid var(--semi-color-border)',
+  background: 'var(--semi-color-bg-1)',
+}
 
 /**
- * 剪辑台：「直播场次」（每场一行，从这里进回看页）、「录制文件」（按文件回放）、
- * 「实时监视」（正在录制的直播间多路同屏）三个 Tab，当前 Tab 在查询串 `?tab=` 里。
+ * 演示站不提供剪辑编辑器：编辑器依赖 62 条 /v1/editor/* 接口与真实媒体文件，
+ * mock 只能给出空数据，点进去会像「演示站坏了」。这里改为明确说明的占位页。
  */
 export default function Workbench() {
   return (
-    <Suspense
-      fallback={
-        <div style={{ padding: '80px 0', textAlign: 'center' }}>
-          <Spin size="large" />
-        </div>
-      }
-    >
-      <WorkbenchTabs />
-    </Suspense>
-  )
-}
-
-function WorkbenchTabs() {
-  const pathname = usePathname()
-  const params = useSearchParams()
-  const tab = parseWorkbenchTab(params.get('tab'))
-
-  const switchTab = (key: string) => {
-    const next = new URLSearchParams(params.toString())
-    next.set('tab', key)
-    // 不走 router.replace：那是一次异步的软导航，切走「实时监视」时播放器要等导航提交才卸载，
-    // 期间 mpegts.js 的销毁会和 MSE 回调撞上。原生 replaceState 由 Next 同步到 useSearchParams
-    window.history.replaceState(null, '', `${pathname}?${next.toString()}`)
-  }
-
-  return (
-    <>
-      <PageHeader
-        icon={<IconScissors size="large" />}
-        title="剪辑台"
-      />
-      <div className={dc.content}>
-        {/* keepDOM + lazyRender：场次和文件两个列表切走再切回，筛选、排序、分页、展开行都还在 */}
-        <Tabs
-          type="line"
-          activeKey={tab}
-          onChange={switchTab}
-          className={styles.tabs}
-          keepDOM
-          lazyRender
-        >
-          <TabPane tab="直播场次" itemKey={'sessions' satisfies WorkbenchTab}>
-            <SessionsTab />
-          </TabPane>
-          <TabPane tab="录制文件" itemKey={'files' satisfies WorkbenchTab}>
-            <FilesTab />
-          </TabPane>
-          <TabPane tab="实时监视" itemKey={'monitor' satisfies WorkbenchTab}>
-            {/* 切走即卸载播放器、断开全部预览连接 */}
-            {tab === 'monitor' ? <LiveMonitor /> : null}
-          </TabPane>
-        </Tabs>
-      </div>
-    </>
+    <div style={card}>
+      <h1 style={{ fontSize: 20, margin: '0 0 12px' }}>剪辑台</h1>
+      <p style={{ color: 'var(--semi-color-text-2)', lineHeight: 1.8, margin: '0 0 16px' }}>
+        本演示站同步了 biliup v1.3.8 的界面与导航，但剪辑编辑器需要真实后端接口和媒体文件，
+        浏览器内的 mock 数据无法驱动，因此这里暂以占位页代替。
+      </p>
+      <p style={{ color: 'var(--semi-color-text-2)', lineHeight: 1.8, margin: 0 }}>
+        你可以继续体验
+        <Link href="/workbench/projects"> 剪辑项目库 </Link>
+        与
+        <Link href="/sessions"> 媒体库 </Link>
+        ；完整剪辑功能请使用真实部署的 biliup。
+      </p>
+    </div>
   )
 }

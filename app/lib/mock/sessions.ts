@@ -141,7 +141,7 @@ function clamp(value: number, min: number, max: number): number {
  * 内存里的场次：`segment_count` / `bytes` 不在数据里存，序列化时按 `segments` 现算，
  * 免得增删分段之后两个数字对不上。所以这里用 `Omit` 把这两项摘掉。
  */
-type SessionRow = Omit<SessionSummary, 'segment_count' | 'bytes'> & {
+type SessionRow = Omit<SessionSummary, 'segment_count' | 'bytes' | 'playback' | 'poster_ms'> & {
   segments: SegmentView[]
   gaps: Gap[]
   members?: SessionMember[]
@@ -958,6 +958,9 @@ function summaryOf(row: SessionRow): SessionSummary {
     duration_ms: durationOf(row),
     segment_count: row.segments.length,
     bytes: writtenBytes(row),
+    // v1.3.8 新增：演示站没有真实文件与 B 站稿件，统一标记为本地不可播放
+    playback: { local: false, archive: null, part: null },
+    poster_ms: null,
   }
   if (row.kind === 'group') {
     summary.kind = 'group'

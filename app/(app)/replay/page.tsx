@@ -1,61 +1,54 @@
 'use client'
 import { Suspense } from 'react'
+import dynamic from 'next/dynamic'
+import Link from '@/app/lib/nav'
 import { useSearchParams } from 'next/navigation'
-import { useRouter } from '@/app/lib/nav'
-import { Button, Empty, Spin } from '@douyinfe/semi-ui'
-import { IconHistory } from '@douyinfe/semi-icons'
-import PageHeader from '../components/PageHeader'
-import { workbenchHref } from '@/app/lib/workbench'
-import ReplayView from '@/app/ui/replay/ReplayView'
-import styles from '@/app/ui/replay/replay.module.scss'
-
-/** 静态导出不支持动态路由，场次、起始位置和要选中的切片走查询串：`/replay?session=<id>&t=<场次毫秒>&clip=<切片 id>` */
-export default function ReplayPage() {
+import { parseWorkbenchNumber as number } from '@/app/lib/workbench'
+import s from '@/app/ui/replay/cinema.module.css'
+const Session = dynamic(() => import('@/app/ui/replay/SessionPlayback'))
+const Guest = dynamic(() => import('@/app/ui/replay/GuestPlayback'))
+const Live = dynamic(() => import('@/app/ui/replay/LivePlayback'))
+const Output = dynamic(() => import('@/app/ui/replay/OutputPlayback'))
+function Watch() {
+  const q = useSearchParams(),
+    session = number(q.get('session'), 1),
+    share = number(q.get('share'), 1),
+    at = number(q.get('t')) ?? 0,
+    output = /^(render|clip|editor)-([1-9]\d*)$/.exec(q.get('output') ?? '')
+  const live = q.has('streamer') || q.get('view') === 'live'
   return (
-    <Suspense
-      fallback={
-        <div className={styles.center}>
-          <Spin size="large" />
-        </div>
-      }
-    >
-      <ReplayRoute />
-    </Suspense>
+    <div data-member-player={share ? undefined : true} className={s.cinema} theme-mode="dark">
+      <div className={live ? s.wrap : undefined}>
+        {q.has('share') ? (
+          share ? (
+            <Guest key={share} id={share} />
+          ) : (
+            <p role="alert">无效的分享链接</p>
+          )
+        ) : live ? (
+          <Live />
+        ) : output ? (
+          <Output key={output[0]} kind={output[1]} id={Number(output[2])} />
+        ) : session ? (
+          <Session
+            key={`${session}:${at}`}
+            session={session}
+            initial={at}
+            playOnOpen={q.get('play') === '1'}
+          />
+        ) : (
+          <p>
+            请选择要观看的录像。 <Link href="/sessions">打开媒体库</Link>
+          </p>
+        )}
+      </div>
+    </div>
   )
 }
-
-function ReplayRoute() {
-  const params = useSearchParams()
-  const router = useRouter()
-  const raw = params.get('session')
-  const id = raw && /^\d+$/.test(raw) ? Number(raw) : null
-  const t = params.get('t')
-  const initialT = t && /^\d+$/.test(t) ? Number(t) : null
-  const c = params.get('clip')
-  const initialClip = c && /^\d+$/.test(c) ? Number(c) : null
-  if (id === null) {
-    return (
-      <>
-        <PageHeader icon={<IconHistory size="large" />} title="录像回看" />
-        <div className={styles.center}>
-          <Empty
-            title="没有指定场次"
-            description="在「剪辑台」的「直播场次」里点某一场的「回看」，或在「录制文件」里点文件的「按场次回看」进入"
-          >
-            <Button theme="solid" onClick={() => router.push(workbenchHref('sessions'))}>
-              去直播场次
-            </Button>
-          </Empty>
-        </div>
-      </>
-    )
-  }
+export default function Page() {
   return (
-    <ReplayView
-      key={`${id}-${initialT ?? ''}-${initialClip ?? ''}`}
-      sessionId={id}
-      initialT={initialT}
-      initialClip={initialClip}
-    />
+    <Suspense>
+      <Watch />
+    </Suspense>
   )
 }

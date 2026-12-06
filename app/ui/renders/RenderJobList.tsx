@@ -1,5 +1,7 @@
 'use client'
 import { useState } from 'react'
+import Link from '@/app/lib/nav'
+import { recordingEditorHref } from '@/app/lib/workbench'
 import { Button, Progress, Toast } from '@douyinfe/semi-ui'
 import { apiResourceUrl, renderJobAction, type RenderJob } from '@/app/lib/renders'
 import RevealFileButton from '@/app/ui/RevealFileButton'
@@ -35,7 +37,6 @@ export default function RenderJobList({ jobs, canEdit, canDownload }: {
   jobs: RenderJob[]; canEdit: boolean; canDownload: boolean
 }) {
   const [busy, setBusy] = useState<number | null>(null)
-  const [view, setView] = useState<{ id: number; url: string } | null>(null)
   const action = async (job: RenderJob, name: 'cancel' | 'retry') => {
     setBusy(job.id)
     try { await renderJobAction(job.session_id, job.id, name) }
@@ -51,7 +52,7 @@ export default function RenderJobList({ jobs, canEdit, canDownload }: {
           <span className={`${styles.jobState} ${styles[`state_${job.state}`]}`}>{stateLabels[job.state]}</span>
         </div>
         <div className={styles.jobSubheading}>
-          <a href={`/replay?session=${job.session_id}`}>打开场次</a>
+          <Link href={recordingEditorHref(job.session_id)}>打开场次</Link>
           <span>{job.clip_id ? `切片 #${job.clip_id}` : '整场'}</span>
           <span>{job.phase}</span>
         </div>
@@ -62,14 +63,10 @@ export default function RenderJobList({ jobs, canEdit, canDownload }: {
           {['queued', 'running'].includes(job.state) && <Button size="small" disabled={!canEdit || busy !== null} loading={busy === job.id} onClick={() => void action(job, 'cancel')}>取消</Button>}
           {['failed', 'cancelled'].includes(job.state) && <Button size="small" disabled={!canEdit || busy !== null} loading={busy === job.id} onClick={() => void action(job, 'retry')}>重试</Button>}
           {job.state === 'ready' && canDownload && <>
-            <Button size="small" onClick={() => setView({ id: job.id, url })}>播放</Button>
+            <Link href={`/replay?output=render-${job.id}`}>播放</Link>
             <a href={`${url}?attachment=true`} download>下载 MP4</a>
           </>}
         </div>
-        {view?.id === job.id && <div className={styles.jobPreview}>
-          <Button size="small" onClick={() => setView(null)}>关闭预览</Button>
-          <video src={view.url} controls preload="metadata" />
-        </div>}
       </li>
     })}</ul> : <p className={styles.empty}>还没有压制任务。</p>}
   </>
