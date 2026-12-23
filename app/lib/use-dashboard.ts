@@ -2,6 +2,8 @@
 import { useSyncExternalStore } from 'react'
 import useSWR from 'swr'
 import { API_BASE, fetcher, LiveStreamerEntity, StreamerInfo, LiveUrlInfo, PreviewTransport } from './api-streamer'
+import { avatarDataUri, coverDataUri } from './mock/image'
+import { MOCK_ENABLED } from './mock'
 
 /** Overview data is bounded on the server; system metrics use their own lightweight endpoint. */
 
@@ -89,16 +91,30 @@ export function formatRate(bytesPerSec: number | null | undefined): string | nul
 /**
  * 直播间的封面 / 头像同源代理地址。封面在未开播时也尝试本地缓存与平台房间信息。
  * 带上原始地址的短哈希作查询参数:封面换了(新一场直播)浏览器就不会沿用旧缓存。
+ *
+ * 演示站：`<img src>` 不经过 mock 的 fetch 拦截，直接指向 /v1/... 会 404 破图，
+ * 所以这里在 MOCK_ENABLED 时直接返回内联 SVG 的 data URI。
  */
 export function liveImageUrl(
   id: number,
   kind: 'cover' | 'avatar',
   sourceUrl: string | null | undefined
 ): string | null {
+  if (MOCK_ENABLED) {
+    if (kind === 'avatar') return sourceUrl ? avatarDataUri(nameFromUrl(sourceUrl, id), id) : null
+    return coverDataUri(`直播间 ${id}`, id, Boolean(sourceUrl))
+  }
   if (!sourceUrl) return kind === 'cover' ? `${API_BASE}/v1/streamers/${id}/cover?v=thumb1-cached` : null
   let h = 5381
   for (let i = 0; i < sourceUrl.length; i++) h = ((h << 5) + h + sourceUrl.charCodeAt(i)) | 0
   return `${API_BASE}/v1/streamers/${id}/${kind}?v=thumb1-${(h >>> 0).toString(36)}`
+}
+
+/** 演示站用：从图片地址里抠出能当名字用的片段，抠不到就用 id */
+function nameFromUrl(url: string, id: number): string {
+  const m = url.match(/([^/?#]+?)(?:\.\w+)?(?:[?#]|$)/)
+  const base = m?.[1]?.replace(/[^\p{L}\p{N}]/gu, '') ?? ''
+  return base.length >= 1 && base.length <= 4 ? base : `主播${id}`
 }
 
 /**
