@@ -3,8 +3,6 @@ import { useEffect, useMemo, useRef } from 'react'
 import { mutate } from 'swr'
 import { API_BASE } from './api-streamer'
 import { type Clip, type ClipMode, clipsUrl, clipUrl, refresh, send, sendJson, usePolled } from './clips'
-import { MOCK_ENABLED } from './mock'
-import { placeholderDataUri } from './mock/image'
 
 /** 切片封面从哪来（文件存在服务器上，GET /v1/clips/{cid}/cover） */
 export type CoverSource = { source: 'frame'; t_ms: number } | { source: 'upload' } | { source: 'live' }
@@ -120,18 +118,9 @@ export interface PublishBody {
 
 export const queueUrl = (sessionId: number | null) =>
   sessionId === null ? '/v1/publish-jobs' : `/v1/publish-jobs?session=${sessionId}`
-export const coverUrl = (clipId: number, nonce: number) =>
-  MOCK_ENABLED
-    ? placeholderDataUri('切片封面', `clip #${clipId}`, clipId + nonce)
-    : `${API_BASE}/v1/clips/${clipId}/cover?v=${nonce}`
-export const thumbUrl = (sessionId: number, t: number, w = 480) => {
-  if (MOCK_ENABLED) {
-    const sec = Math.max(0, Math.round(t / 1000))
-    const stamp = `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
-    return placeholderDataUri(`场次 ${sessionId}`, `第 ${stamp} 帧 · ${w}px`, sessionId)
-  }
-  return `${API_BASE}/v1/sessions/${sessionId}/thumb?t=${Math.max(0, Math.round(t))}&w=${w}`
-}
+export const coverUrl = (clipId: number, nonce: number) => `${API_BASE}/v1/clips/${clipId}/cover?v=${nonce}`
+export const thumbUrl = (sessionId: number, t: number, w = 480) =>
+  `${API_BASE}/v1/sessions/${sessionId}/thumb?t=${Math.max(0, Math.round(t))}&w=${w}`
 export const archiveUrl = (bvid: string) => `https://www.bilibili.com/video/${bvid}`
 
 const active = (job: PublishJob) => job.state === 'queued' || job.state === 'running'

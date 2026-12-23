@@ -22,6 +22,7 @@ import { fleetHandlers } from './fleet'
 import { configHandlers } from './config'
 import { statsHandlers } from './stats'
 import { newsyncHandlers } from './newsync'
+import { vodHandlers } from './vod'
 import { installMockSockets } from './sockets'
 import { BASE_PATH } from '../nav'
 
@@ -45,6 +46,7 @@ const HANDLERS: MockHandler[] = [
   ...configHandlers,
   ...statsHandlers,
   ...newsyncHandlers,
+  ...vodHandlers,
   ...coreHandlers,
   fallbackHandler,
 ]

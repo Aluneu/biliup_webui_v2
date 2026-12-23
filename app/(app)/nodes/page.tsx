@@ -383,10 +383,7 @@ function Nodes() {
 
   return (
     <>
-      <TaskPlatformHeader
-        active="nodes"
-        actions={actions}
-      />
+      <TaskPlatformHeader actions={actions} />
       <div className={dc.content}>
         {me && !controller ? (
           <><NotController />{me.fleet_mode && <NodePendingRooms />}</>

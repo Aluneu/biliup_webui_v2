@@ -4,11 +4,11 @@ import { mutate } from 'swr';
 import { installMockFetch, MOCK_ENABLED } from './mock';
 import { withBase } from './nav';
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_SERVER ?? '';
-
 // 演示站：本模块被几乎所有页面引用，因此在模块加载时就装上 fetch / WebSocket /
 // EventSource 拦截器，保证第一个请求发出前 mock 已经就位。
 if (MOCK_ENABLED) installMockFetch();
+
+export const API_BASE = process.env.NEXT_PUBLIC_API_SERVER ?? '';
 
 /** 共享的 API 请求，开发时跨源访问后端也携带并接收登录会话 Cookie。 */
 export const apiFetch = (input: RequestInfo | URL, init?: RequestInit) =>
@@ -99,6 +99,28 @@ export async function handleResponse(res: Response) {
 		throw new Error(text || `HTTP ${res.status}`);
 	}
 	return res;
+}
+
+/** 统一把未知异常转成可读文本 */
+export function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** 解析后端 JSON 错误体中的 `message`（可选 `error` 字段），非 JSON 原样返回 */
+export function extractErrorMessage(error: unknown, fallback = ''): string {
+	const raw = (error instanceof Error ? error.message : typeof error === 'string' ? error : error == null ? '' : String(error)).trim();
+	if (!raw) return fallback;
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (parsed && typeof parsed === 'object') {
+			const record = parsed as { message?: unknown; error?: unknown };
+			if (typeof record.message === 'string' && record.message.trim()) return record.message.trim();
+			if (typeof record.error === 'string' && record.error.trim()) return record.error.trim();
+		}
+	} catch {
+		// 非 JSON 文本直接返回
+	}
+	return raw;
 }
 
 type Credit = {

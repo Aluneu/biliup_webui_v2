@@ -3,7 +3,7 @@
 > 把 [biliup](https://github.com/biliup/biliup)（Rust 版）的前端整站抽出来做的**纯静态演示站**：
 > 用浏览器内的 mock 层还原全部接口与页面形态，**不需要任何后端**。
 
-- 对应上游版本：**biliup v1.3.4**（2026-10-23 的 `master`）
+- 对应上游版本：**biliup v1.5.1**（2026-12-21 的 tag，含 v1.3.9 / v1.4.0 / v1.5.0 / v1.5.1 全部前端改动）
 - 部署地址：`https://dome.reccloud.icu/`（GitHub Pages 自定义域名，推 `main` 自动部署）
 - 仓库：`https://github.com/Aluneu/biliup_webui_v2`
 - 登录方式：**输入任意账号密码即可登录**（纯前端假登录，见 §5）
@@ -116,12 +116,13 @@ biliup_webui_v2/
 | `mock/sessions.ts` | 场次、分段、标记、切片、合并候选、自动切片与建议、回看关键帧/缩略图 |
 | `mock/renders.ts` | 压制任务、渲染资产、编码器、合成配方、弹幕预览 |
 | `mock/uploads.ts` | 投稿模板 CRUD、`/v1/uploads`、发布任务、上传队列、`/v1/videos`、B站稿件、文件定位 |
-| `mock/fleet.ts` | 多机节点、房间分派、节点模板、Fleet 配置与历史、告警、加入令牌、HA 配对 |
+| `mock/fleet.ts` | 多机节点、房间分派、节点模板、Fleet 配置与历史、告警、加入令牌、HA 配对；含 v1.5.1 新增的 `GET /v1/node/pending`、`POST /v1/node/pending/{id}/stop`、`POST /v1/fleet/sources/{source}/rooms/{id}/stop` |
 | `mock/config.ts` | `/v1/configuration`、斗鱼 Cookie 校验/续期、B站扫码登录、Cookie 文件、`/bili/*`、`/v1/web-users` |
 | `mock/stats.ts` | `/v1/system-stats`（CPU / 内存 / 磁盘 / 网络，2 秒一个采样点，曲线是活的） |
 | `mock/image.ts` | 封面 / 头像 / 缩略图的**内联 SVG**（data URI），见下方「图片为什么不能用 mock 接口」 |
 | `mock/sockets.ts` | WebSocket（日志、写盘速率）与 EventSource（弹幕）的假实现 |
 | `mock/mosaic-frame-data.ts` | 画面遮挡编辑器用的静态截帧（JPEG base64，由 `scripts/gen-mosaic-frame.py` 生成） |
+| `mock/vod.ts` | 多平台点播下载：`/v1/vod/platforms`、`/probe`、任务 CRUD、取消 / 重试 / 投稿；任务状态机会真的按时间推进（queued → probing → downloading → muxing → completed） |
 | `mock/util.ts` | `json/ok/noContent/notFound/badRequest/text/jpeg` + SVG 封面/头像生成 |
 
 **数据是有状态的**：`POST/PUT/DELETE` 会真的改内存数组，所以「新建直播间 / 暂停 /
@@ -201,34 +202,70 @@ pwsh -File scripts/shots.ps1           # 无头 Edge 逐页截图到 shots/（�
 
 ## 8. 同步上游更新
 
+**推荐用脚本**（自动处理演示站适配与上面那几个坑）：
+
 ```bash
-# 1) 拉上游最新 app/ 与 public/ 覆盖
-curl -L https://codeload.github.com/biliup/biliup/tar.gz/refs/heads/master -o /tmp/biliup.tgz
-mkdir -p /tmp/biliup-master && tar -xzf /tmp/biliup.tgz -C /tmp/biliup-master --strip-components=1
+curl -L https://codeload.github.com/biliup/biliup/zip/refs/heads/master -o /tmp/b.zip
+unzip /tmp/b.zip -d /tmp/up
+node scripts/sync-upstream.mjs /tmp/up/biliup-master
+npm install && npm run build
+```
+
+脚本会：复制 `app/ public/ resources/ schemas/ scripts/`（跳过演示站专属文件与构建产物）→
+清理上游已删除的残留 → 把 `next/link` / `useRouter` 改到 `@/app/lib/nav` → 把 `postbuild`
+改回演示站版 → 自检 4 处必须手改的适配点并打印提醒。
+
+脚本报「需手动补齐 N 处适配」时，说明下面这 4 处要手工补回（上游覆盖后它们就不在了）：
+
+| 文件 | 要恢复的内容 |
+|---|---|
+| `app/lib/api-streamer.ts` | 顶部 `import { installMockFetch, MOCK_ENABLED } from './mock'` + `if (MOCK_ENABLED) installMockFetch();`，以及 401 跳转用 `withBase()` |
+| `app/(app)/layout.tsx` | `import { isSignedIn, markSignedIn, signOut } from '../lib/demo-auth'`、登录守卫 effect、`?__login=1` 快捷入口、退出登录 `signOut()`、底部「演示站 · Mock 数据」角标 |
+| `app/(auth)/login/page.jsx` | 登录成功后 `markSignedIn()`，跳转用 `withBase('/')` |
+| `next.config.js` | `output: 'export'` / `basePath` / `trailingSlash`（一般不会被覆盖，确认一下即可） |
+
+<details>
+<summary>手工同步的原始步骤（脚本不可用时备用）</summary>
+
+```bash
 rsync -a /tmp/biliup-master/app/ app/
 rsync -a /tmp/biliup-master/public/ public/
-# v1.3.5 起编辑器还依赖这些目录/脚本，v1.3.8 同步必须一起带上：
 rsync -a /tmp/biliup-master/resources/ resources/
 rsync -a /tmp/biliup-master/schemas/ schemas/
 rsync -a /tmp/biliup-master/licenses/ licenses/
 cp /tmp/biliup-master/scripts/prepare-editor.mjs /tmp/biliup-master/scripts/prepare-danmaku-preview.mjs scripts/
-cp /tmp/biliup-master/package.json package.json   # 保留新增依赖与 prepare/postbuild 脚本
-
-# 2) 恢复演示站适配（每次同步都得重做）
-#    a. mock 层：app/lib/mock/ 与 app/lib/nav.tsx、demo-auth.ts 不受上游覆盖影响，
-#       若被覆盖则从 git 恢复：git checkout -- app/lib/mock app/lib/nav.tsx app/lib/demo-auth.ts
-#    b. 导航适配：跑 python scripts/demo-nav-transform.py
-#       （把新出现的 next/link、useRouter 改到 '@/app/lib/nav'）
-#    c. 登录守卫 / 演示角标 / 登录页「任意密码」提示：参考 git diff 手改
-#    d. api-streamer.ts 顶部恢复 installMockFetch() 调用与 withBase 跳转
+python scripts/demo-nav-transform.py
+# 再按上表补 4 处适配
 ```
 
-同步后务必 `npm install` + `npm run build` + `pwsh -File scripts/shots.ps1` 逐页看一遍：新页面通常会调用
+</details>
+
+同步后务必 `npm install` + `npm run build`，再用 `node scripts/shots.ps1` 或 CDP 逐页看一遍：新页面通常会调用
 新接口，`mock/` 里没实现的会返回 404，页面显示空态（不会崩）。
 
-v1.3.8 同步说明：剪辑台 `/workbench` 与项目库 `/workbench/projects` 故意保留为占位页
-（编辑器依赖 62 条 `/v1/editor/*` 真实接口，mock 只能给空数据）；`/v1/outputs/*`、
-`/v1/sessions/{id}/share`、`/v1/shared/*` 的最小 mock 在 `app/lib/mock/newsync.ts`。
+### ⚠️ 同步时必须手动处理的三件事（v1.5.1 实战经验）
+
+1. **`package.json` 的 `postbuild` 不要带 `compress-spa.mjs`。** 上游为了让 Rust 二进制内嵌前端，会在构建后把
+   `.html/.js/.css` 压成 `.br` 并**删掉原文件**。GitHub Pages 不会自动解压 `.br`，直接推上去就是全站白屏。
+   演示站的 `postbuild` 只能是 `node scripts/prepare-danmaku-preview.mjs`。
+2. **`public/config.yaml` / `public/config.toml` 要保留。** 同一个脚本会删掉这两个文件，而 mock 层的
+   `config.ts` / `core.ts` 依赖它们演示「配置导入」。
+3. **演示站专属文件清单**（覆盖上游时必须排除，否则要么丢适配、要么编译报错）：
+   ```
+   app/lib/mock/            app/lib/nav.tsx        app/lib/demo-auth.ts
+   app/(app)/workbench/DemoEditor.tsx             app/(app)/workbench/demo-editor.module.css
+   app/(app)/status/platform.module.scss          app/styles/globals.css
+   public/jassub/           public/demo/
+   ```
+   另外 `app/ui/renders/` 整目录在上游 v1.5.1 已删除（改由 `app/ui/outputs/` 承接），同步时不要保留旧版
+   的 `GpuMonitorCard.tsx` / `RenderJobList.tsx`，否则 `lib/renders` 类型改动后会直接编译失败。
+
+### v1.5.1 同步说明
+
+- 剪辑台 `/workbench` 与项目库 `/workbench/projects` 仍是占位页（编辑器依赖 62 条 `/v1/editor/*` 真实接口，
+  mock 只能给空数据）；v1.5.1 新增的 `/v1/vod/*` 已由 `mock/vod.ts` 完整实现，**「视频下载」页是真能操作的**。
+- 新增页面 `/downloads`（视频下载）与 `/runtime/logs`（实时日志独立页）随上游一起进来了，导航同步到 **14 项**。
+- 移动端新增 `MobileTabBar`（底部 5 个 Tab：概览 / 直播 / 下载 / 媒体 / 更多），窄屏自动出现。
 
 ---
 

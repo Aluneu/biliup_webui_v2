@@ -1,4 +1,4 @@
-import { mutate } from 'swr'
+import { mutate, type Arguments, type ScopedMutator } from 'swr'
 import { apiFetch, handleResponse } from './api-streamer'
 
 /** GET / POST /v1/sessions/{id}/markers 返回的标记 */
@@ -22,22 +22,10 @@ export interface Marker {
 
 export const markersUrl = (sessionId: number) => `/v1/sessions/${sessionId}/markers`
 
-/** 相邻小旗共享一个入口，列表保留所有重合标记的鼠标和键盘访问。 */
-export function markerClusters(markers: Marker[], from: number, to: number): Marker[][] {
-  const clusters: Marker[][] = []
-  const distance = Math.max(1, to - from) * 0.018
-  for (const marker of markers.filter(marker => marker.at_ms >= from && marker.at_ms <= to).sort((a, b) => a.at_ms - b.at_ms || a.id - b.id)) {
-    const previous = clusters.at(-1)
-    if (previous && marker.at_ms - previous[0].at_ms < distance) previous.push(marker)
-    else clusters.push([marker])
-  }
-  return clusters
-}
-
 /** 401 / 403：`handleResponse` 已经跳登录页或提示过，调用方不必再弹一次 */
 export class ReportedError extends Error {}
 
-async function send(url: string, init: RequestInit): Promise<Response> {
+export async function send(url: string, init: RequestInit): Promise<Response> {
   const res = await apiFetch(url, init)
   try {
     return await handleResponse(res)
@@ -49,19 +37,34 @@ async function send(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
-async function sendJson<T>(url: string, method: string, body: unknown): Promise<T> {
-  const res = await send(url, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
+export async function sendJson<T>(url: string, method: string, body?: unknown): Promise<T> {
+  const res = await send(
+    url,
+    body === undefined
+      ? { method }
+      : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+  )
   return res.json()
 }
 
-/** 卡片、监视器上的本场标记数来自 /v1/streamers，回看页的列表来自本场的标记接口，标记增删改后各刷新一次 */
+/** 匹配需要随直播间状态/标记数一起刷新的 SWR 缓存键（完整列表、概览页及分页列表） */
+export function isStreamerCacheKey(key?: Arguments): boolean {
+  return (
+    key === '/v1/streamers' ||
+    key === '/v1/overview' ||
+    (typeof key === 'string' && (key === '/v1/streamers/page' || key.startsWith('/v1/streamers/page?')))
+  )
+}
+
+/** 统一失效 `/v1/streamers`、`/v1/overview` 与 `/v1/streamers/page*` 缓存 */
+export function revalidateStreamers(mutateFn: ScopedMutator = mutate) {
+  return mutateFn(isStreamerCacheKey)
+}
+
+/** 卡片、监视器、概览与分页列表上的本场标记数与回看页的标记列表，增删改后各刷新一次 */
 function refreshMarkers(sessionId: number, counts = true) {
   void mutate(markersUrl(sessionId))
-  if (counts) void mutate('/v1/streamers')
+  if (counts) void revalidateStreamers()
 }
 
 /**

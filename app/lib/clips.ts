@@ -1,8 +1,9 @@
 'use client'
 import { useState } from 'react'
-import useSWR, { mutate, type SWRConfiguration } from 'swr'
-import { API_BASE, apiFetch, fetcher, handleResponse } from './api-streamer'
-import { ReportedError } from './markers'
+import useSWR, { mutate, type BareFetcher, type Key, type SWRConfiguration } from 'swr'
+import { API_BASE, errorText, fetcher, handleResponse } from './api-streamer'
+import { ReportedError, send, sendJson } from './markers'
+export { send, sendJson }
 import type { StudioOverride } from './publish'
 
 export type ClipMode = 'quick' | 'precise'
@@ -67,75 +68,59 @@ export const LAST_CLIP_OPTIONS = [
 export const clipsUrl = (sessionId: number) => `/v1/sessions/${sessionId}/clips`
 export const clipUrl = (id: number) => `/v1/clips/${id}`
 
-/** 投稿的封面、缩图和模板按切片真实归属定位；保留合并视图里的选择顺序。 */
-export async function canonicalPublishClips(clips: Clip[]): Promise<Clip[]> {
-  return Promise.all(clips.map(clip => clip.view_session_id != null && clip.view_session_id !== clip.session_id
-    ? fetcher(clipUrl(clip.id)) as Promise<Clip>
-    : Promise.resolve(clip)))
-}
-export const downloadUrl = (id: number, format: 'source' | 'mp4') =>
+const downloadUrl = (id: number, format: 'source' | 'mp4') =>
   `${API_BASE}/v1/clips/${id}/download?format=${format}`
 
-const listRefresh = (data?: { clips: Clip[] }) => (data?.clips.some((c) => c.state === 'exporting') ? 1000 : 0)
-const oneRefresh = (clip?: Clip) => (!clip || clip.state === 'exporting' ? 1000 : 0)
+export const listRefresh = (data?: { clips: Clip[] }, error?: unknown) =>
+  !error && data?.clips.some((c) => c.state === 'exporting') ? 1000 : 0
+export const oneRefresh = (clip?: Clip, error?: unknown) =>
+  !error && (!clip || clip.state === 'exporting') ? 1000 : 0
+
+export function resolvePollInterval<T>(
+  key: string | null,
+  data: T | undefined,
+  error: unknown,
+  interval: (data?: T, error?: unknown) => number
+): number {
+  if (key === null) return 0
+  const wanted = interval(data, error)
+  return error ? 0 : wanted
+}
 
 /**
  * 按最新数据决定轮询间隔（导出中每秒一次）。不能把函数直接交给 SWR 的 `refreshInterval`：函数返回 0 后
  * SWR 的定时器就不再续期，之后开始的导出不会被轮询到；传数值时数值一变 SWR 会重新计时。
+ * 请求出错（404 / 403 / 500 等，包括导出中切片被删后 SWR 仍保留旧 `data` 的情况）时立即停轮询。
  */
-export function usePolled<T>(key: string | null, interval: (data?: T) => number, config?: SWRConfiguration<T>) {
+export function usePolled<T>(
+  key: string | null,
+  interval: (data?: T, error?: unknown) => number,
+  config?: SWRConfiguration<T>
+) {
   const [ms, setMs] = useState(0)
   const swr = useSWR<T>(key, fetcher, { ...config, refreshInterval: ms })
-  const wanted = interval(swr.data)
+  const wanted = resolvePollInterval(key, swr.data, swr.error, interval)
   if (wanted !== ms) setMs(wanted)
   return swr
 }
 
-/** 场次的切片列表；有切片在导出时每秒刷新一次 */
-export function useSessionClips(sessionId: number | null) {
-  return usePolled(sessionId === null ? null : clipsUrl(sessionId), listRefresh)
+/** 通用状态化自适应轮询（支持字符串/元组 key 与自定义 fetcher）；出错或 key 为 null 时立即停轮询 */
+export function usePolledKey<T, K extends Key = Key>(
+  key: K | null,
+  fetchFn: BareFetcher<T>,
+  interval: (data?: T, error?: unknown) => number,
+  config?: SWRConfiguration<T>
+) {
+  const [ms, setMs] = useState(0)
+  const swr = useSWR<T>(key, fetchFn, { ...config, refreshInterval: ms })
+  const wanted = key === null || swr.error ? 0 : interval(swr.data, swr.error)
+  if (wanted !== ms) setMs(wanted)
+  return swr
 }
 
-/** 单个切片；导出中轮询，结束后停 */
+/** 单个切片；导出中轮询，结束后或出错时停 */
 export function useClip(id: number) {
-  return usePolled(clipUrl(id), oneRefresh, { revalidateOnFocus: false })
-}
-
-export function isMp4(clip: Clip): boolean {
-  return !!clip.file_name && clip.file_name.toLowerCase().endsWith('.mp4')
-}
-
-/** 产物扩展名（`.flv` / `.ts` / `.mp4`）；还没有产物时为空串 */
-export function extensionOf(clip: Clip): string {
-  const name = clip.file_name ?? ''
-  const dot = name.lastIndexOf('.')
-  return dot >= 0 ? name.slice(dot).toLowerCase() : ''
-}
-
-export function clipModeText(mode: ClipMode | null): string {
-  return mode === 'precise' ? '精确剪' : mode === 'quick' ? '快速剪' : ''
-}
-
-export async function send(url: string, init: RequestInit): Promise<Response> {
-  const res = await apiFetch(url, init)
-  try {
-    return await handleResponse(res)
-  } catch (e) {
-    if (res.status === 401 || res.status === 403) {
-      throw new ReportedError(e instanceof Error ? e.message : String(e))
-    }
-    throw e
-  }
-}
-
-export async function sendJson<T>(url: string, method: string, body?: unknown): Promise<T> {
-  const res = await send(
-    url,
-    body === undefined
-      ? { method }
-      : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-  )
-  return res.json()
+  return usePolled(clipUrl(id), oneRefresh, { revalidateOnFocus: false, shouldRetryOnError: false })
 }
 
 export function refresh(clip: Pick<Clip, 'id' | 'session_id' | 'view_session_id'>) {
@@ -143,22 +128,6 @@ export function refresh(clip: Pick<Clip, 'id' | 'session_id' | 'view_session_id'
   void mutate(clipUrl(clip.id))
   if (clip.view_session_id != null && clip.view_session_id !== clip.session_id) void mutate(clipsUrl(clip.view_session_id))
   void mutate(key=>typeof key==='string'&&key.startsWith('/v1/outputs?'))
-}
-
-/** 按入点、出点建一个切片；给了 `export` 就建好立即导出，否则是草稿 */
-export async function createClip(
-  sessionId: number,
-  body: { in_ms: number; out_ms: number; title?: string; marker_id?: number | null; export?: ClipMode; quality?: import('./renders').RenderQuality }
-): Promise<Clip> {
-  const { quality, ...clipBody } = body
-  const clip = await sendJson<Clip>(clipsUrl(sessionId), 'POST', {
-    ...clipBody,
-    ...(body.export === 'precise' && quality ? { quality } : {}),
-    in_ms: Math.max(0, Math.round(body.in_ms)),
-    out_ms: Math.round(body.out_ms),
-  })
-  refresh(clip)
-  return clip
 }
 
 /**
@@ -254,7 +223,7 @@ interface ToolsStatus {
   ffmpeg: { available: boolean; error: string | null }
 }
 
-export type FfmpegState = { ready: boolean; reason: string | null }
+type FfmpegState = { ready: boolean; reason: string | null }
 
 /**
  * 精确剪（转码）、非 MP4 产物的 MP4 下载（转封装）要用服务器上的 ffmpeg。`reason` 为 null 表示可用，
@@ -273,8 +242,4 @@ export function useFfmpeg(): FfmpegState {
     ready: false,
     reason: `服务器上的 ffmpeg 不可用${detail}。精确剪（转码）和转成 MP4 要用它：安装 ffmpeg，或在配置里把 ffmpeg_path 指向它，然后刷新页面。快速剪和源格式下载不受影响`,
   }
-}
-
-function errorText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
 }

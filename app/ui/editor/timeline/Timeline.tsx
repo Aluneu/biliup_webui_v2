@@ -1,8 +1,7 @@
 import { editorText, useEditorLanguage } from '@/app/lib/editor/i18n';
-import { editorDialogOpen, editorEvents } from "@/app/lib/editor/environment";
-import { editorRoot } from "@/app/lib/editor/environment";
+import { editorDialogOpen, editorEvents, editorRoot } from "@/app/lib/editor/environment";
 import { isTextComposition } from '@/app/lib/editor/keyboard';
-import { isEditable } from '@/app/ui/editor/workspace/keys';
+import { deleteSelection, isEditable } from '@/app/ui/editor/workspace/keys';
 // Adapted from Uncut, MIT; see licenses/uncut/LICENSE.
 // The timeline: a ruler with the playhead (click or drag to scrub), every track in CapCut order
 // (D28: visual tracks above Main, audio below), items at their resolved starts and lengths, and
@@ -28,9 +27,9 @@ import { isEditable } from '@/app/ui/editor/workspace/keys';
 // held, not the Hand), the preview shows the frame under it and a faint line marks it; the
 // playhead stays. A press, or the pointer leaving, shows the playhead's frame again.
 import { ChevronsLeftRight, Flag, Hand, Link2, Magnet, MousePointer2, ScanLine, Scissors, Slice, Trash2, ZoomIn, ZoomOut } from "lucide-react";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cutsOf } from "@/app/lib/editor/core/visual/transitions";
-import { captionCards, captionExtent } from "@/app/lib/editor/core/text/captions";
+import { captionExtent } from "@/app/lib/editor/core/text/captions";
 
 import { useBeats } from "@/app/ui/editor/audio/beats";
 import { useDuckCurves } from "@/app/ui/editor/audio/ducking";
@@ -39,11 +38,10 @@ import { rulerLabel } from "@/app/lib/editor/state/format";
 import { getPlayback, playback, usePlayback } from "@/app/ui/editor/preview/playback";
 import { displayTracks, layoutOf, type Item, type ProjectModel, type Track } from "@/app/lib/editor/state/project";
 import { actions, getState, projectOf, useAppSelect } from "@/app/lib/editor/state/store";
-import { ItemBox } from "@/app/ui/editor/timeline/ItemBox";
+import { ItemBox, type TimelineHorizontalWindow } from "@/app/ui/editor/timeline/ItemBox";
 import { Playhead, Skimmer } from "@/app/ui/editor/timeline/Playhead";
 import { Sections } from "@/app/ui/editor/timeline/Sections";
 import { Markers } from "@/app/ui/editor/timeline/Markers";
-import { deleteSelection } from '@/app/ui/editor/workspace/keys';
 import { BottomTabs } from "@/app/ui/editor/timeline/BottomTabs";
 import { CutMarkers } from "@/app/ui/editor/timeline/CutMarkers";
 import { activeEditorDrag, onTransitionDrop, subscribeEditorDrag, useDraggedTransition, useTilePointer } from "@/app/ui/editor/timeline/dnd";
@@ -69,6 +67,56 @@ export { BottomTabs } from "@/app/ui/editor/timeline/BottomTabs";
 // "Fit" shows the whole project, but never less than this, so an empty or short project has room.
 const MIN_FIT_SECONDS = 10;
 const RULER_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
+export const SCROLL_QUANTUM_PX = 256;
+
+/** Quantize scrollLeft so smooth scrolling only updates window state every SCROLL_QUANTUM_PX. */
+export function quantizeScrollLeft(scrollLeft: number, quantum = SCROLL_QUANTUM_PX): number {
+  if (!Number.isFinite(scrollLeft) || scrollLeft <= 0) return 0;
+  return Math.floor(scrollLeft / quantum) * quantum;
+}
+
+/** Compute the horizontal pixel window [startPx, endPx] in lane coordinates, including overscan on both sides. */
+export function timelineViewportWindow(
+  scrollLeft: number,
+  viewportWidth: number,
+  totalWidth: number,
+  overscanPx = Math.max(600, viewportWidth),
+): TimelineHorizontalWindow {
+  const safeViewport = Math.max(0, Number.isFinite(viewportWidth) ? viewportWidth : 0);
+  const safeScroll = Math.max(0, Number.isFinite(scrollLeft) ? scrollLeft : 0);
+  const safeTotal = Math.max(0, Number.isFinite(totalWidth) ? totalWidth : 0);
+  const pad = Math.max(0, Number.isFinite(overscanPx) ? overscanPx : 0);
+  return {
+    startPx: Math.max(0, safeScroll - pad),
+    endPx: Math.min(safeTotal, safeScroll + safeViewport + pad),
+  };
+}
+
+/**
+ * Compute only the ruler tick timestamps (seconds) whose positions fall within [window.startPx, window.endPx]
+ * (bounded by [0, totalWidth]). Runs in O(visibleTicks) instead of O(totalDuration).
+ */
+export function visibleRulerTicks(
+  stepSec: number,
+  fps: number,
+  ppf: number,
+  totalWidth: number,
+  window?: TimelineHorizontalWindow,
+): Array<number> {
+  if (!(stepSec > 0) || !(fps > 0) || !(ppf > 0) || !(totalWidth >= 0)) return [];
+  const stepPx = stepSec * fps * ppf;
+  if (!(stepPx > 0)) return [];
+  const loPx = window ? Math.max(0, Math.min(totalWidth, window.startPx)) : 0;
+  const hiPx = window ? Math.max(loPx, Math.min(totalWidth, window.endPx)) : totalWidth;
+  const firstIndex = Math.max(0, Math.floor(loPx / stepPx));
+  const lastIndex = Math.floor(hiPx / stepPx);
+  const out: Array<number> = [];
+  for (let i = firstIndex; i <= lastIndex; i++) {
+    const s = i * stepSec;
+    if (s * fps * ppf <= totalWidth + 1e-6) out.push(s);
+  }
+  return out;
+}
 
 // Issue #118: drawn again only when its project changes (the editor around it renders on every app
 // state change), and reading only the app state it shows.
@@ -99,10 +147,8 @@ function TimelineView({ project }: { project: ProjectModel }) {
   const [scrubSnap, setScrubSnap] = useState<number | undefined>();
   const tool = useTool();
   const [blade, setBlade] = useState<BladeHover | undefined>();
+  const shownBlade = tool === "blade" ? blade : undefined;
   const [panning, setPanning] = useState(false);
-  useEffect(() => {
-    if (tool !== "blade") setBlade(undefined);
-  }, [tool]);
   // The running drag's cancel: a new press or unmounting (another project) ends it.
   const stopDrag = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stopDrag.current?.(), []);
@@ -112,16 +158,25 @@ function TimelineView({ project }: { project: ProjectModel }) {
   const lanesRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(800);
   const [viewHeight, setViewHeight] = useState(200);
+  const [scrollLeftBucket, setScrollLeftBucket] = useState(0);
   const [dropping, setDropping] = useState(false);
   // The lane a media tile or a file is over while dragging (T1, T9).
   const [dropLane, setDropLane] = useState<string | undefined>();
   // A text or element tile dragged over the lanes (X2, D132): where it would start and how long it lasts.
   const [dropSpan, setDropSpan] = useState<{ frame: number; frames: number } | undefined>();
-  useEffect(() => subscribeEditorDrag(() => {
-    if (activeEditorDrag()) return;
+  const clearDropState = () => {
     setDropping(false);
     setDropLane(undefined);
     setDropSpan(undefined);
+  };
+  const syncScroll = () => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const next = quantizeScrollLeft(el.scrollLeft);
+    setScrollLeftBucket((prev) => (prev === next ? prev : next));
+  };
+  useEffect(() => subscribeEditorDrag(() => {
+    if (!activeEditorDrag()) clearDropState();
   }), []);
   useLayoutEffect(() => {
     const el = bodyRef.current;
@@ -129,11 +184,16 @@ function TimelineView({ project }: { project: ProjectModel }) {
     const update = () => {
       setVisible(el.clientWidth);
       setViewHeight(el.clientHeight);
+      syncScroll();
     };
     update();
+    el.addEventListener("scroll", syncScroll, { passive: true });
     const observer = new ResizeObserver(update);
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      el.removeEventListener("scroll", syncScroll);
+      observer.disconnect();
+    };
   }, []);
 
   const fps = project.canvas.fps;
@@ -145,9 +205,16 @@ function TimelineView({ project }: { project: ProjectModel }) {
   const ppf = ((lanesVisible - 40) / fitFrames) * zoom;
   const width = Math.max(lanesVisible, markerEnd * ppf + 200);
   useTimelineWheel(bodyRef, HEAD_WIDTH, ppf);
+  useLayoutEffect(syncScroll, [ppf, width]);
+  const viewportWindow = useMemo(
+    () => timelineViewportWindow(scrollLeftBucket, lanesVisible + SCROLL_QUANTUM_PX, width),
+    [scrollLeftBucket, lanesVisible, width],
+  );
   const step = RULER_STEPS.find((s) => s * fps * ppf >= 64) ?? RULER_STEPS.at(-1)!;
-  const ticks: Array<number> = [];
-  for (let s = 0; s * fps * ppf <= width; s += step) ticks.push(s);
+  const ticks = useMemo(
+    () => visibleRulerTicks(step, fps, ppf, width, viewportWindow),
+    [step, fps, ppf, width, viewportWindow],
+  );
   const tracks = displayTracks(project);
   const laneOrder = tracks.map((t) => t.id);
   const empty = end === 0;
@@ -159,7 +226,9 @@ function TimelineView({ project }: { project: ProjectModel }) {
   // The main track's cuts as drawn (a drag's planned result included).
   const cuts = cutsOf(view.tracks.find((t) => t.role === "main"));
   const selection = new Set(selected === undefined ? [] : [selected, ...also]);
+  const serverItems = useMemo(() => new Map(project.tracks.flatMap((t) => t.items.map((item) => [item.id, item] as const))), [project]);
 
+  /* eslint-disable react-hooks/refs -- gesture factories only read refs inside DOM event callbacks */
   const { laneEls, laneHit, laneAt, laneIndexAt, frameAt } = makeLaneGeometry({ project, lanesRef, laneOrder, ppf });
 
   const menuUi: MenuUi = {
@@ -210,6 +279,7 @@ function TimelineView({ project }: { project: ProjectModel }) {
   };
 
   const { cutNear, overLanes, onDragOver, onDrop } = makeLaneDrop({ fps, ppf, online, cuts, lanesRef, bodyRef, frameAt, laneHit, dropLane, dropSpan, setDropLane, setDropSpan, setDropping });
+  /* eslint-enable react-hooks/refs */
   // A transition tile dragged with the pointer (F16, D154): the cut under it while it's over the
   // lanes, and on release over them, the transition goes there.
   const tilePointer = useTilePointer();
@@ -239,8 +309,11 @@ function TimelineView({ project }: { project: ProjectModel }) {
   // Issue #118: items are memoised (ItemBox) and don't compare their handlers, so these read the
   // project, the gesture handlers and the connection as they are when the press comes.
   const live = useRef({ project, online, onItemDown, onItemMenu });
-  live.current = { project, online, onItemDown, onItemMenu };
+  useLayoutEffect(() => {
+    live.current = { project, online, onItemDown, onItemMenu };
+  });
 
+  const snapAt = drag ? drag.snapAt : scrubSnap;
   const newTrackY = drag?.newTrack?.y;
 
   return (
@@ -254,7 +327,7 @@ function TimelineView({ project }: { project: ProjectModel }) {
             const Icon = TOOL_ICONS[t.id];
             return (
               <Tooltip key={t.id} label={editorText(t.label)} shortcut={t.action}>
-                <button className={`icon-btn ${tool === t.id ? "on" : ""}`} role="radio" aria-checked={tool === t.id} aria-pressed={tool === t.id} data-testid={`tool-${t.id}`} onClick={() => setTool(t.id)}>
+                <button className={`icon-btn ${tool === t.id ? "on" : ""}`} role="radio" aria-checked={tool === t.id} data-testid={`tool-${t.id}`} onClick={() => { setBlade(undefined); setTool(t.id); }}>
                   <Icon />
                 </button>
               </Tooltip>
@@ -353,10 +426,7 @@ function TimelineView({ project }: { project: ProjectModel }) {
             }}
             onDragOver={onDragOver}
             onDragLeave={(e) => {
-              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-              setDropping(false);
-              setDropLane(undefined);
-              setDropSpan(undefined);
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) clearDropState();
             }}
             onDrop={onDrop}
             onPointerDown={(e) => onEmptyDown(e)}
@@ -417,7 +487,7 @@ function TimelineView({ project }: { project: ProjectModel }) {
                     const extent = item.type === "captions" ? (captionExtent(view, item) ?? { from: viewStarts.get(item.id) ?? 0, to: (viewStarts.get(item.id) ?? 0) + 1 }) : undefined;
                     const start = ghost?.start ?? extent?.from ?? viewStarts.get(item.id) ?? 0;
                     const duration = ghost?.duration ?? (extent ? extent.to - extent.from : item.duration);
-                    const server = findItem(project, item.id);
+                    const serverItem = serverItems.get(item.id);
                     return (
                       <ItemBox
                         key={item.id}
@@ -428,14 +498,14 @@ function TimelineView({ project }: { project: ProjectModel }) {
                         ppf={ppf}
                         beats={item.media ? beatMap.get(item.media) : undefined}
                         className={`${selection.has(item.id) ? "selected" : ""} ${flash.has(item.id) ? "agent-flash" : ""} ${dragged && (drag.mode === "move" || drag.mode === "group") ? "landing" : ""} ${dragged && (drag.mode === "start" || drag.mode === "end") ? "trimming" : ""} ${dragged && drag.refused ? "refused" : ""}`}
-                        data={{ "data-testid": "timeline-item", "data-item": item.id, "data-start": server?.start ?? start, "data-duration": server?.item.duration ?? duration }}
+                        data={{ "data-testid": "timeline-item", "data-item": item.id, "data-start": starts.get(item.id) ?? start, "data-duration": serverItem?.duration ?? duration }}
                         labelInset={track.role === "main" && item.transitionIn ? Math.max(14, item.transitionIn.duration * ppf) / 2 + 4 : 0}
                         edges={editable && item.type !== "captions"}
                         envelope={item.id === selected && !also.length && editable && !dragged ? "edit" : "show"}
                         duck={ducks.get(track.id)?.keys}
                         renaming={renaming === item.id}
                         onRenamed={() => setRenaming(undefined)}
-                        {...(item.type === "captions" ? { cards: captionCards(view, item) } : {})}
+                        {...(item.type === "captions" ? { cardWindow: viewportWindow } : {})}
                         onPointerDown={(e) => {
                           const now = live.current;
                           now.onItemDown(e, findItem(now.project, item.id)?.item ?? item, now.project.tracks.find((t) => t.id === track.id) ?? track);
@@ -465,7 +535,7 @@ function TimelineView({ project }: { project: ProjectModel }) {
                   )}
                   {drag?.float?.track === track.id &&
                     (() => {
-                      const item = findItem(project, drag.itemId)?.item;
+                      const item = serverItems.get(drag.itemId);
                       return item ? (
                         <ItemBox project={project} item={item} start={drag.float.start} duration={item.duration} ppf={ppf} className={`dragging ${drag.refused ? "refused" : ""}`} data={{ "data-testid": "drag-float" }} edges={false} />
                       ) : null;
@@ -481,20 +551,19 @@ function TimelineView({ project }: { project: ProjectModel }) {
                 style={{ left: Math.min(marquee.x0, marquee.x1), top: Math.min(marquee.y0, marquee.y1), width: Math.abs(marquee.x1 - marquee.x0), height: Math.abs(marquee.y1 - marquee.y0) }}
               />
             )}
-            {blade && !drag && (
+            {shownBlade && !drag && (
               <div
-                className={`blade-line ${blade.refused ? "refused" : ""}`}
+                className={`blade-line ${shownBlade.refused ? "refused" : ""}`}
                 data-testid="blade-line"
-                data-frame={blade.frame}
-                data-item={blade.item}
-                data-snapped={blade.snapAt !== undefined ? "true" : undefined}
-                data-refused={blade.refused ? "true" : undefined}
-                title={blade.refused}
-                style={{ left: blade.frame * ppf, top: blade.top, height: blade.height }}
+                data-frame={shownBlade.frame}
+                data-item={shownBlade.item}
+                data-snapped={shownBlade.snapAt !== undefined ? "true" : undefined}
+                data-refused={shownBlade.refused ? "true" : undefined}
+                title={shownBlade.refused}
+                style={{ left: shownBlade.frame * ppf, top: shownBlade.top, height: shownBlade.height }}
               />
             )}
-            {drag?.snapAt !== undefined && <div className="snap-line" data-testid="snap-line" data-frame={drag.snapAt} style={{ left: drag.snapAt * ppf }} />}
-            {!drag && scrubSnap !== undefined && <div className="snap-line" data-testid="snap-line" data-frame={scrubSnap} style={{ left: scrubSnap * ppf }} />}
+            {snapAt !== undefined && <div className="snap-line" data-testid="snap-line" data-frame={snapAt} style={{ left: snapAt * ppf }} />}
             {drag && (
               <div className={`drag-tip ${drag.refused ? "refused" : ""}`} data-testid="drag-tip" data-refused={drag.refused ? "true" : undefined} style={{ left: drag.tipAt * ppf }}>
                 {drag.tip}

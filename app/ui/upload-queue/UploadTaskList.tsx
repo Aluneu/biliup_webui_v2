@@ -1,7 +1,7 @@
 'use client'
 import { useId, useState } from 'react'
 import Link from '@/app/lib/nav'
-import useSWR from 'swr'
+import { usePolledKey } from '@/app/lib/clips'
 import { Activity, ListOrdered, Hourglass, Clock3, TriangleAlert, History, CircleHelp, Radio, LayoutTemplate, Clapperboard, ExternalLink, FileVideo, ArrowRight, Route, Gauge, ChevronDown, Workflow, CircleCheck, CircleX, RotateCcw, Timer, Layers } from 'lucide-react'
 import { Tag } from '@douyinfe/semi-ui'
 import { recordingEditorHref } from '@/app/lib/workbench'
@@ -9,9 +9,52 @@ import { formatSpan } from '@/app/lib/sessions'
 import {
   fetchUploadQueueTask, averageFileSpeed, formatUploadBytes, formatUploadSpeed, laneLabels, uploadPercent, uploadPhaseLabels, uploadPhaseLabel,
   uploadSourceCards, uploadSourceLabels, uploadStateLabel, uploadStateMeta,
-  type QueueLane, type UploadQueueFile, type UploadQueueTask, type UploadSource,
+  type QueueLane, type UploadQueueFile, type UploadQueuePage, type UploadQueueSummary, type UploadQueueTask, type UploadSource,
 } from '@/app/lib/upload-queue'
 import styles from './upload-queue.module.scss'
+
+const ACTIVE_UPLOAD_STATES = new Set(['queued', 'running', 'retrying', 'submitting'])
+
+export function isUploadTaskActive(
+  task: Pick<UploadQueueTask, 'state' | 'processing' | 'next_retry_at'> | null | undefined
+): boolean {
+  if (!task) return false
+  return (
+    ACTIVE_UPLOAD_STATES.has(task.state) ||
+    task.processing?.state === 'running' ||
+    task.next_retry_at != null
+  )
+}
+
+export function isUploadSummaryActive(summary: UploadQueueSummary | null | undefined): boolean {
+  if (!summary) return false
+  return (
+    summary.uploading > 0 ||
+    (summary.working ?? 0) > 0 ||
+    (summary.waiting ?? 0) > 0 ||
+    summary.queued > 0
+  )
+}
+
+export function uploadQueuePollInterval(page: UploadQueuePage | undefined, error?: unknown): number {
+  if (error || !page) return 0
+  return page.tasks.some(isUploadTaskActive) || isUploadSummaryActive(page.summary) ? 1000 : 0
+}
+
+export function uploadTaskPollInterval(task: UploadQueueTask | undefined, error?: unknown): number {
+  if (error || !task) return 0
+  return isUploadTaskActive(task) ? 1000 : 0
+}
+
+export function expandedTaskFilesPollInterval(
+  expanded: boolean,
+  parentTask: UploadQueueTask,
+  detailTask: UploadQueueTask | undefined,
+  error?: unknown
+): number {
+  if (!expanded || parentTask.files != null || error) return 0
+  return isUploadTaskActive(detailTask ?? parentTask) ? 1000 : 0
+}
 
 const lineModeLabels = { auto: '自动选线', manual: '手动指定', fallback: '默认回退' } as const
 const sourceTones = { automatic: 'blue', manual: 'violet', clip: 'orange', sync: 'teal', ha: 'indigo', ha_append: 'pink', ha_resume: 'amber' } as const satisfies Record<UploadSource, string>
@@ -147,8 +190,14 @@ function FileRows({ task, files }: { task: UploadQueueTask; files: UploadQueueFi
 
 function TaskRow({ task, lane, expanded, onToggle }: { task: UploadQueueTask; lane: QueueLane; expanded: boolean; onToggle: () => void }) {
   const detailsId = useId()
-  const detail = useSWR(expanded && task.files == null ? ['upload-task', task.id] as const : null,
-    ([, id]) => fetchUploadQueueTask(id), { refreshInterval: 1000, dedupingInterval: 800 })
+  const detail = usePolledKey(expanded && task.files == null ? ['upload-task', task.id] as const : null,
+    ([, id]) => fetchUploadQueueTask(id),
+    (latest, err) => expandedTaskFilesPollInterval(expanded, task, latest, err),
+    {
+      refreshWhenHidden: false,
+      revalidateOnFocus: isUploadTaskActive(task),
+      dedupingInterval: 800,
+    })
   const files = expanded ? task.files ?? detail.data?.files : undefined
   const featureSession = task.source === 'clip' || task.source === 'ha_resume'
   const featurePublication = task.source === 'clip' || task.source === 'ha_append'

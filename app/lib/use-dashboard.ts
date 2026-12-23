@@ -2,9 +2,6 @@
 import { useSyncExternalStore } from 'react'
 import useSWR from 'swr'
 import { API_BASE, fetcher, LiveStreamerEntity, StreamerInfo, LiveUrlInfo, PreviewTransport } from './api-streamer'
-import { MOCK_ENABLED } from './mock'
-import { db } from './mock/state'
-import { avatarDataUri, coverDataUri } from './mock/image'
 
 /** Overview data is bounded on the server; system metrics use their own lightweight endpoint. */
 
@@ -98,11 +95,6 @@ export function liveImageUrl(
   kind: 'cover' | 'avatar',
   sourceUrl: string | null | undefined
 ): string | null {
-  if (MOCK_ENABLED) {
-    const room = db.streamers.find((s) => s.id === id)
-    const name = room?.live_streamer_name || room?.remark || `直播间 ${id}`
-    return kind === 'cover' ? coverDataUri(name, id, room?.status === LIVE_STATUS) : avatarDataUri(name, id)
-  }
   if (!sourceUrl) return kind === 'cover' ? `${API_BASE}/v1/streamers/${id}/cover?v=thumb1-cached` : null
   let h = 5381
   for (let i = 0; i < sourceUrl.length; i++) h = ((h << 5) + h + sourceUrl.charCodeAt(i)) | 0

@@ -3,10 +3,9 @@ import {useEffect,useRef,useState} from 'react'
 import {archiveHref} from '@/app/lib/replay'
 import {useSearchParams} from 'next/navigation'
 import Link from '@/app/lib/nav'
-import useSWR from 'swr'
 import {apiFetch,fetcher,handleResponse} from '@/app/lib/api-streamer'
 import {apiResourceUrl} from '@/app/lib/renders'
-import {clipUrl,downloadClip,type Clip} from '@/app/lib/clips'
+import {clipUrl,downloadClip,usePolled,type Clip} from '@/app/lib/clips'
 import {displayOutput as display,outputLabels as labels,outputArchive,outputClip,outputHref,outputEditorHref,type OutputEntry as Entry} from '@/app/lib/outputs'
 import {PublishDrawer,type PublishTarget} from '@/app/ui/publish/PublishDrawer'
 import {PublishOutput} from './PublishOutput'
@@ -15,8 +14,22 @@ import {formatSpan} from '@/app/lib/sessions'
 import {AutomaticProcessing} from './AutomaticProcessing'
 import {useMe} from '@/app/lib/use-me'
 import {editorText as t,useEditorLanguage} from '@/app/lib/editor/i18n'
-import workspace from '@/app/ui/editor/workspace.module.css'
 import styles from './outputs.module.css'
+
+export function isOutputEntryActive(entry: Entry): boolean {
+ const state = display(entry).state
+ if (state === 'queued' || state === 'running') return true
+ const pubState = entry.publication?.state
+ return pubState === 'uploading' || pubState === 'submitting'
+}
+
+export function outputsPollInterval(
+ data: { jobs: Entry[]; total: number } | undefined,
+ error?: unknown
+): number {
+ if (error || !data || data.jobs.length === 0) return 0
+ return data.jobs.some(isOutputEntryActive) ? 1500 : 0
+}
 
 export default function Outputs(){
  useEditorLanguage();const {can,isLoading:permissionLoading,error:permissionError}=useMe(),[state,setState]=useState(''),[page,setPage]=useState(0),[error,setError]=useState(''),[busy,setBusy]=useState<string>()
@@ -25,12 +38,13 @@ export default function Outputs(){
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[])
  const params=useSearchParams(),focus=/^(editor|render|clip)-([1-9]\d*)$/.exec(params.get('output')??'')
  const view=JSON.stringify([params.toString(),state,page]),currentView=useRef(view)
- currentView.current=view
+ useEffect(()=>{currentView.current=view},[view])
  const processingTask=focus?null:params.get('task')
  const showExports=!processingTask&&(!!focus||state!=='interrupted')
  const filter=state,base='/outputs'
- const {data,error:loadError,mutate,isValidating}=useSWR<{jobs:Entry[];total:number}>(can('file.view')&&showExports?`/v1/outputs?limit=25&offset=${focus?0:page*25}${!focus&&filter?`&state=${filter}`:''}${focus?`&kind=${focus[1]}&id=${focus[2]}`:''}`:null,fetcher,{refreshInterval:1500})
- useEffect(()=>{if(data&&!focus)setPage(value=>Math.min(value,Math.max(0,Math.ceil(data.total/25)-1)))},[data?.total,focus?.[0]])
+ const {data,error:loadError,mutate,isValidating}=usePolled<{jobs:Entry[];total:number}>(can('file.view')&&showExports?`/v1/outputs?limit=25&offset=${focus?0:page*25}${!focus&&filter?`&state=${filter}`:''}${focus?`&kind=${focus[1]}&id=${focus[2]}`:''}`:null,outputsPollInterval,{refreshWhenHidden:false})
+ const maxPage=data?Math.max(0,Math.ceil(data.total/25)-1):page
+ if(data&&!focus&&page>maxPage)setPage(maxPage)
  const run=async(key:string,work:(current:()=>boolean)=>Promise<void>)=>{if(working.current)return;const current=()=>mounted.current&&currentView.current===view;working.current=true;setBusy(key);setError('');try{await work(current)}catch(error){if(current())setError(error instanceof Error?error.message:String(error))}finally{working.current=false;if(mounted.current)setBusy(undefined)}}
  const action=(entry:Entry,url:string)=>run(url,async(current)=>{
   const response=await apiFetch(url,{method:'POST',...(entry.kind==='clip'?{headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:entry.job.mode??'quick'})}:{})})
@@ -47,11 +61,11 @@ export default function Outputs(){
   if(clip.updated_at!==expected.updated_at||clip.file_name!==expected.file_name){await mutate();throw new Error(t('This output changed. Review it before publishing.'))}
   if(current())setPublishing({clips:[clip],batch:false})
  })
- if(permissionLoading||permissionError||!can('file.view'))return <div className={`${workspace.workspace} ${styles.root}`}><main className={styles.content}>
+ if(permissionLoading||permissionError||!can('file.view'))return <div className={styles.root}><main className={styles.content}>
   <header className={styles.header}><h1>{t('Processing tasks')}</h1></header>
   <p role={permissionError?'alert':'status'}>{permissionLoading?t('Loading…'):permissionError?String(permissionError):t('You do not have permission to view outputs.')}</p>
  </main></div>
- return <div className={`${workspace.workspace} ${styles.root}`}><main className={styles.content}>
+ return <div className={styles.root}><main className={styles.content}>
   <header className={styles.header}><h1>{t('Processing tasks')}</h1>{focus||processingTask?<Link className="btn" href={base} onClick={()=>{setState('');setPage(0)}}>{t('Show all')}</Link>:<select className="input" aria-label={t('Status')} value={state} onChange={e=>{setState(e.target.value);setPage(0)}}><option value="">{t('All')}</option>{Object.entries({...labels,running:'Processing…',interrupted:'Interrupted'}).map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select>}</header>
   {!focus&&<AutomaticProcessing state={processingTask?'':state} taskId={processingTask}/>}
   {error&&<p className={styles.error} role="alert">{error}</p>}

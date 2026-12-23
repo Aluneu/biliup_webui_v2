@@ -50,6 +50,7 @@ import type {
   Removal,
   RemovedRoom,
   RoomStatus,
+  SourceMonitor,
   ToolStatus,
 } from '../use-fleet'
 import type {
@@ -1730,8 +1731,49 @@ function removeNode(node: NodeRow, reassign: boolean): Removal {
 // 房间
 // ---------------------------------------------------------------------------
 
+// v1.5.1 新增：停止「来源节点 + 本地房间行」上的房间（该房间还没被控制面托管）
+const RE_SOURCE_STOP = /^\/v1\/fleet\/sources\/(\d+)\/rooms\/(\d+)\/stop$/
+// v1.5.1 新增：节点侧尚未被接管的本机房间
+const RE_NODE_PENDING_STOP = /^\/v1\/node\/pending\/(\d+)\/stop$/
+
+/**
+ * 本机（节点侧）还没被控制面托管的房间。演示站用 room intake 里
+ * `source_only` 的那几条来模拟，字段对齐 `SourceMonitor`。
+ */
+const PENDING_ROOMS: SourceMonitor[] = [
+  { local_id: 9001, remark: 'B站 · 待接管 · 深夜杂谈', url: 'https://live.bilibili.com/77330', status: 'Idle' },
+  { local_id: 9002, remark: '斗鱼 · 待接管 · 主机游戏', url: 'https://www.douyu.com/288016', status: 'Pending' },
+]
+
 const roomsHandler: MockHandler = (ctx) => {
   const { method, path } = ctx
+
+  // 节点待接管房间（v1.5.1）
+  if (path === '/v1/node/pending' && method === 'GET') return json(PENDING_ROOMS)
+
+  const pendingStop = path.match(RE_NODE_PENDING_STOP)
+  if (pendingStop && method === 'POST') {
+    const id = Number(pendingStop[1])
+    const i = PENDING_ROOMS.findIndex((r) => r.local_id === id)
+    if (i < 0) return notFound('房间不存在')
+    PENDING_ROOMS[i] = { ...PENDING_ROOMS[i], status: 'Pause' }
+    return noContent()
+  }
+
+  // 停止来源节点上的未托管房间（v1.5.1）
+  const sourceStop = path.match(RE_SOURCE_STOP)
+  if (sourceStop && method === 'POST') {
+    const localId = Number(sourceStop[2])
+    // 已托管的房间在真实后端会返回 409；演示站里房间主键是 id，本地行号对不上就直接放行到 pending
+    const p = PENDING_ROOMS.find((r) => r.local_id === localId)
+    if (!p) {
+      const managed = rooms.find((r) => r.id === localId)
+      if (managed) return badRequest('房间已接管，请刷新后通过房间行暂停')
+      return notFound('房间不存在')
+    }
+    p.status = 'Pause'
+    return json({ requested: true }, 202)
+  }
 
   if (path === '/v1/fleet/rooms') {
     if (method === 'GET') {

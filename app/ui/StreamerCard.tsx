@@ -29,22 +29,22 @@ export interface StreamerCardProps {
   actions?: React.ReactNode
 }
 
-/** 平台品牌色:用于封面右下角的平台标识,打破卡片单调并提供平台识别 */
-const PLAT_COLORS: Record<string, string> = {
-  哔哩哔哩: '#fb7299',
-  虎牙直播: '#ff6a00',
-  斗鱼直播: '#ff6b35',
-  抖音直播: '#22c1c3',
-  YouTube: '#ff0000',
-  Twitch: '#9146ff',
-  CC直播: '#3aac5f',
-  快手直播: '#ff4906',
-}
-const DEFAULT_PLAT_COLOR = '#6b6c75'
-
-/** 平台色 → 10% 淡底(hex + alpha 后缀) */
-function platTint(color: string): string {
-  return color + '1a'
+/** 仅放行显式 http:// 或 https:// 协议且带有效主机名的外部地址，阻断危险协议注入 */
+export function safeHttpHref(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed) || !/^https?:\/\//i.test(trimmed)) {
+    return null
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+      return null
+    }
+    return trimmed
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -223,7 +223,7 @@ export default function StreamerCard({
     ) : null
 
   const plat = platformName(streamer.url)
-  const platColor = PLAT_COLORS[plat] ?? DEFAULT_PLAT_COLOR
+  const safeUrl = safeHttpHref(streamer.url)
   const streamerName = (
     <div className={styles.nameWrap}>
       {avatarSrc ? <LiveAvatar key={avatarSrc} src={avatarSrc} /> : null}
@@ -239,7 +239,7 @@ export default function StreamerCard({
     </span>
   )
   const platformTag = (
-    <span className={styles.platChip} style={{ backgroundColor: platTint(platColor), color: platColor }} title={streamer.url}>
+    <span className={styles.platChip} title={streamer.url}>
       <span className={styles.platName}>{plat}</span>
     </span>
   )
@@ -293,15 +293,25 @@ export default function StreamerCard({
       {/* 开了码率图但没有封面可叠:sparkline 放这一行 */}
       {sparkline && !coverShown ? sparkline : null}
 
-      <a
-        className={styles.url}
-        href={streamer.url}
-        target="_blank"
-        rel="noreferrer"
-        title={streamer.url}
-      >
-        {streamer.url}
-      </a>
+      {safeUrl ? (
+        <a
+          className={styles.url}
+          href={safeUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={streamer.url}
+        >
+          {streamer.url}
+        </a>
+      ) : (
+        <span
+          className={styles.url}
+          style={{ cursor: 'default', textDecoration: 'none', color: 'var(--semi-color-text-2)' }}
+          title={streamer.url}
+        >
+          {streamer.url}
+        </span>
+      )}
       {live || lastRec || actions ? (
         <div className={styles.footer}>
           {live ? (

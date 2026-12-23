@@ -26,8 +26,8 @@
   gap: 8px;
   min-width: 0;
   margin-right: auto;
-  color: var(--semi-color-text-2);
-  font-size: 12px;
+  color: var(--biliup-text-tertiary);
+  font-size: var(--biliup-type-caption);
 }
 
 /* ===== 弹窗 ===== */
@@ -37,19 +37,40 @@
   overflow-y: auto;
 }
 
+.dialogFull :global(.semi-modal-content) {
+  border-radius: 0;
+  border: none;
+  padding-left: calc(24px + env(safe-area-inset-left));
+  padding-right: calc(24px + env(safe-area-inset-right));
+}
+
+.dialogFull :global(.semi-modal-header) {
+  padding-top: env(safe-area-inset-top);
+}
+
 .dialogFull :global(.semi-modal-body) {
   max-height: none;
+}
+
+.dialogFull :global(.semi-modal-body:last-child) {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.dialogFull :global(.semi-modal-footer) {
+  padding-bottom: env(safe-area-inset-bottom);
 }
 
 .dialog :global(.semi-modal-footer) {
   margin-top: 16px;
 }
 
-/* 沉浸式（播放器）：整块深色，画面左右与底边贴齐，标题与关闭按钮收在 48 高的顶栏里；浅色主题下也是深色 */
+/* 沉浸式（播放器）：Studio Dark 中性暗黑画布，浅色主题下也保持暗色（webui-design.md §1.3） */
 .immersive :global(.semi-modal-content) {
   padding: 0;
-  border: none;
-  background: #000;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--biliup-radius-lg);
+  background: #0d0d0f;
+  color-scheme: dark;
 }
 
 .immersive :global(.semi-modal-header) {
@@ -58,13 +79,14 @@
   height: 48px;
   margin: 0;
   padding: 0 8px 0 16px;
-  color: rgba(255, 255, 255, 0.92);
+  color: #f5f5f7;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .immersive :global(.semi-modal-title) {
   overflow: hidden;
   color: inherit;
-  font-size: 14px;
+  font-size: var(--biliup-type-body);
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -72,10 +94,11 @@
 
 .immersive :global(.semi-modal-close) {
   flex-shrink: 0;
-  color: rgba(255, 255, 255, 0.75);
+  color: rgba(245, 245, 247, 0.72);
+  border-radius: var(--biliup-radius-sm);
 
   &:hover {
-    color: #fff;
+    color: #ffffff;
     background: rgba(255, 255, 255, 0.12);
   }
 }
@@ -88,23 +111,51 @@
   overflow: hidden;
 }
 
+/* 移动端全屏沉浸式弹窗：顶栏与底栏完整避让 Dynamic Island / 刘海 / Home Indicator */
+.dialogFull.immersive :global(.semi-modal-content) {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+}
+
+.dialogFull.immersive :global(.semi-modal-header) {
+  min-height: calc(48px + env(safe-area-inset-top));
+  height: auto;
+  padding: env(safe-area-inset-top) calc(8px + env(safe-area-inset-right)) 0 calc(16px + env(safe-area-inset-left));
+}
+
+.dialogFull.immersive :global(.semi-modal-close) {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.dialogFull.immersive :global(.semi-modal-body) {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
 /* ===== 抽屉 ===== */
 .sheet :global(.semi-sidesheet-header) {
-  padding: 14px 16px 14px 24px;
-  border-bottom: 1px solid var(--semi-color-border);
+  padding: calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 16px 24px;
+  border-bottom: 1px solid var(--biliup-border-subtle);
 }
 
 .sheet :global(.semi-sidesheet-body) {
-  padding: 16px 24px 24px;
+  padding: 16px calc(24px + env(safe-area-inset-right)) 24px 24px;
+}
+
+.sheet :global(.semi-sidesheet-body:last-child) {
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
 }
 
 /* fill：正文本身不滚，内容占满剩余高度（配置表单的 Tab 面板各自滚动） */
 .sheetFill :global(.semi-sidesheet-body) {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   overflow: hidden;
-  padding: 12px 24px 0;
+  padding: 12px calc(24px + env(safe-area-inset-right)) 0 24px;
 }
 
 .sheetFlush :global(.semi-sidesheet-body) {
@@ -116,8 +167,8 @@
 
 .sheetFooterBar {
   flex-shrink: 0;
-  padding: 12px 24px;
-  border-top: 1px solid var(--semi-color-border);
+  padding: 12px calc(24px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) 24px;
+  border-top: 1px solid var(--biliup-border-subtle);
 }
 
 .sheetFooterBar .footer {
@@ -130,8 +181,8 @@
 }
 
 .sheet :global(.semi-sidesheet-footer) {
-  padding: 12px 24px;
-  border-top: 1px solid var(--semi-color-border);
+  padding: 12px calc(24px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) 24px;
+  border-top: 1px solid var(--biliup-border-subtle);
 }
 
 .sheetTitle {
@@ -139,10 +190,11 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 16px;
+  font-size: var(--biliup-type-section);
   font-weight: 600;
+  letter-spacing: -0.01em;
   line-height: 32px;
-  color: var(--semi-color-text-0);
+  color: var(--biliup-text-primary);
 }
 
 .sheetTitleText {
@@ -161,14 +213,15 @@
   height: 100%;
   color: inherit;
   border-radius: inherit;
+  transition: background-color var(--biliup-duration-fast) var(--biliup-ease-standard);
 }
 
 .pageBack:hover {
-  background: var(--semi-color-primary-light-hover);
+  background: var(--biliup-accent-soft-hover);
 }
 
 .pageBack:focus-visible {
-  outline: 2px solid var(--semi-color-primary);
+  outline: 2px solid var(--biliup-accent);
   outline-offset: 2px;
 }
 
@@ -176,7 +229,7 @@
   width: 100%;
   max-width: 1280px;
   margin: 0 auto;
-  padding: 20px 28px 48px;
+  padding: 24px 28px 48px;
   box-sizing: border-box;
   min-width: 0;
 }
@@ -187,7 +240,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
   max-width: 1280px;
   margin: 0 auto;
@@ -204,13 +257,33 @@
   overflow: hidden;
 }
 
-@media (max-width: 880px) {
+@media (max-width: 960px) {
   .pageBody {
-    padding: 12px 16px 36px;
+    padding: 20px 20px 40px;
+  }
+  .pageFill {
+    padding: 12px 20px 16px;
   }
 }
 
-@media (max-width: 680px) {
+@media (max-width: 640px) {
+  .sheet :global(.semi-sidesheet-header) {
+    padding: calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 16px calc(24px + env(safe-area-inset-left));
+  }
+  .sheet :global(.semi-sidesheet-body) {
+    padding-left: calc(24px + env(safe-area-inset-left));
+    padding-right: calc(24px + env(safe-area-inset-right));
+  }
+  .sheetFlush :global(.semi-sidesheet-body) {
+    padding: 0;
+  }
+  .sheetFooterBar,
+  .sheet :global(.semi-sidesheet-footer) {
+    padding: 12px calc(24px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
+  }
+  .pageBody {
+    padding: 16px 16px 36px;
+  }
   .pageFill {
     padding: 8px 12px 12px;
   }

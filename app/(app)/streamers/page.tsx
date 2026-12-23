@@ -24,6 +24,7 @@ import {
   IconPause,
   IconPlay,
 } from '@douyinfe/semi-icons'
+import { LayoutGrid, List } from 'lucide-react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import useSWR from 'swr'
 import useSWRMutation from 'swr/mutation'
@@ -40,7 +41,9 @@ import {
   StreamerInfo,
 } from '../../lib/api-streamer'
 import { platformName, streamerStatusTag } from '@/app/lib/status'
+import { revalidateStreamers } from '@/app/lib/markers'
 import { hookStepListToForm, formListToHookStep } from '@/app/lib/postprocessor'
+import { executeDesiredPauseChanges } from '@/app/ui/StreamerActions/PauseButton'
 import {
   canPreview,
   timeAgo,
@@ -73,7 +76,9 @@ export default function StreamersPage() {
   const [layout, setLayout] = useState<'grid' | 'list'>('grid')
   const [selectedIds, setSelected] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState(false)
+  const [batchKind, setBatchKind] = useState<'pause' | 'resume' | 'delete' | null>(null)
   const [actionBusy, setActionBusy] = useState<number | null>(null)
+  const inFlightRef = useRef(false)
   const [openActionId, setOpenActionId] = useState<number | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<LiveStreamerEntity | null>(null)
   const [overrideTarget, setOverrideTarget] = useState<{
@@ -127,31 +132,43 @@ export default function StreamersPage() {
   const { trigger: deleteStreamers } = useSWRMutation('/v1/streamers', requestDelete)
   const { trigger: updateStreamers } = useSWRMutation('/v1/streamers', put)
 
-  const deleteRoom = async () => {
-    if (!deleteTarget || actionBusy !== null) return
-    setActionBusy(deleteTarget.id)
+  const runRoomAction = async (id: number, task: () => Promise<void>, title: string) => {
+    if (inFlightRef.current || busy || actionBusy !== null) return
+    inFlightRef.current = true
+    setActionBusy(id)
     try {
-      await deleteStreamers(deleteTarget.id)
-      setDeleteTarget(null)
-      await mutate()
+      await task()
     } catch (error: any) {
-      Notification.error({ title: '删除失败', content: error?.message ?? String(error) })
+      Notification.error({ title, content: error?.message ?? String(error) })
     } finally {
+      inFlightRef.current = false
       setActionBusy(null)
     }
   }
 
-  const togglePause = async (item: LiveStreamerEntity) => {
-    if (actionBusy !== null) return
-    setActionBusy(item.id)
-    try {
-      await proxy(`/v1/streamers/${item.id}/pause`, { method: 'PUT' })
-      await mutate()
-    } catch (error: any) {
-      Notification.error({ title: '操作失败', content: error?.message ?? String(error) })
-    } finally {
-      setActionBusy(null)
-    }
+  const deleteRoom = () => {
+    if (!deleteTarget) return
+    const targetId = deleteTarget.id
+    return runRoomAction(targetId, async () => {
+      await deleteStreamers(targetId)
+      setDeleteTarget(null)
+      await Promise.all([mutate(), revalidateStreamers()])
+    }, '删除失败')
+  }
+
+  const togglePause = (item: LiveStreamerEntity) => {
+    if (managedIds.has(item.id)) return
+    const wantPaused = item.status !== 'Pause'
+    return runRoomAction(item.id, async () => {
+      const { firstError } = await executeDesiredPauseChanges([item.id], wantPaused, { managedIds })
+      await Promise.all([mutate(), revalidateStreamers()]).catch(() => undefined)
+      if (firstError !== undefined) {
+        Notification.error({
+          title: '操作失败',
+          content: (firstError as Error)?.message ?? String(firstError),
+        })
+      }
+    }, '操作失败')
   }
 
   const handleEntityPostprocessor = (values: any) => {
@@ -171,7 +188,7 @@ export default function StreamersPage() {
         values.postprocessor = formListToHookStep(values.postprocessor)
       }
       await updateStreamers(values)
-      await mutate()
+      await Promise.all([mutate(), revalidateStreamers()])
     } catch (e: any) {
       Notification.error({
         title: '更新失败',
@@ -196,55 +213,80 @@ export default function StreamersPage() {
     setSelected(checked ? new Set(selectable.map((s) => s.id)) : new Set())
   }
 
-  const batchPause = async () => {
+  const batchSetPaused = async (wantPaused: boolean) => {
     const ids = Array.from(selected)
-    if (ids.length === 0 || busy || isLoading) return
-    // 后端 PUT /pause 是 toggle:已暂停(Pause)的会被恢复为 Idle,必须过滤
-    const targets = (streamers ?? []).filter((s) => selected.has(s.id) && s.status !== 'Pause')
-    const skipped = ids.length - targets.length
-    if (targets.length === 0) {
-      Notification.warning({ title: '所选直播间均已暂停,无需操作' })
-      return
-    }
+    if (ids.length === 0 || inFlightRef.current || busy || actionBusy !== null || isLoading) return
+    inFlightRef.current = true
     setBusy(true)
-    const results = await boundedTasks(targets, s => proxy(`/v1/streamers/${s.id}/pause`, { method: 'PUT' }))
-    setBusy(false)
-    const failedIds: number[] = []
-    results.forEach((r, i) => {
-      if (r.status === 'rejected') failedIds.push(targets[i].id)
-    })
-    const ok = targets.length - failedIds.length
-    setSelected(new Set(failedIds))
-    await mutate().catch(() => undefined)
-    if (failedIds.length === 0) {
-      Notification.success({
-        title: '已暂停 ' + ok + ' 个直播间' + (skipped > 0 ? ',' + skipped + ' 个已暂停已跳过' : ''),
-      })
-    } else {
+    setBatchKind(wantPaused ? 'pause' : 'resume')
+    const verb = wantPaused ? '暂停' : '恢复'
+    try {
+      // 后端 PUT /pause 是 toggle：先绕过轮询缓存拉取实时状态，严格只翻转当前状态不符的目标，绝不把已暂停房间误恢复
+      const { toggledIds, skippedCount, failedIds } = await executeDesiredPauseChanges(
+        ids,
+        wantPaused,
+        { managedIds }
+      )
+      await Promise.all([mutate(), revalidateStreamers()]).catch(() => undefined)
+      if (toggledIds.length === 0 && failedIds.length === 0) {
+        setSelected(new Set())
+        Notification.warning({
+          title: wantPaused ? '所选直播间均已暂停,无需操作' : '所选直播间均在监控中,无需操作',
+        })
+        return
+      }
+      setSelected(new Set(failedIds))
+      if (failedIds.length === 0) {
+        Notification.success({
+          title:
+            `已${verb} ${toggledIds.length} 个直播间` +
+            (skippedCount > 0 ? `,${skippedCount} 个无需操作已跳过` : ''),
+        })
+      } else {
+        Notification.error({
+          title: `成功${verb} ${toggledIds.length} 项,${failedIds.length} 项失败`,
+          content: '失败项已保留选中,请检查后端状态后重试。',
+        })
+      }
+    } catch (error: any) {
       Notification.error({
-        title: '成功暂停 ' + ok + ' 项,' + failedIds.length + ' 项失败',
-        content: '失败项已保留选中,请检查后端状态后重试。',
+        title: `批量${verb}失败`,
+        content: error?.message ?? String(error),
       })
+    } finally {
+      inFlightRef.current = false
+      setBusy(false)
+      setBatchKind(null)
     }
   }
 
+  const batchPause = () => batchSetPaused(true)
+  const batchResume = () => batchSetPaused(false)
+
   const batchDelete = async () => {
     const ids = Array.from(selected)
-    if (ids.length === 0 || busy || isLoading) return
+    if (ids.length === 0 || inFlightRef.current || busy || actionBusy !== null || isLoading) return
+    inFlightRef.current = true
     setBusy(true)
-    const results = await boundedTasks(ids, id => proxy(`/v1/streamers/${id}`, { method: 'DELETE' }))
-    setBusy(false)
-    const failedIds = ids.filter((_, index) => results[index].status === 'rejected')
-    const successCount = results.length - failedIds.length
-    setSelected(new Set(failedIds))
-    await mutate().catch(() => undefined)
-    if (failedIds.length === 0) {
-      Notification.success({ title: `已删除 ${successCount} 个直播间` })
-    } else {
-      Notification.error({
-        title: `成功删除 ${successCount} 项,${failedIds.length} 项失败`,
-        content: '失败项已保留选中,请检查后端状态后重试。',
-      })
+    setBatchKind('delete')
+    try {
+      const results = await boundedTasks(ids, id => proxy(`/v1/streamers/${id}`, { method: 'DELETE' }))
+      const failedIds = ids.filter((_, index) => results[index].status === 'rejected')
+      const successCount = results.length - failedIds.length
+      setSelected(new Set(failedIds))
+      await Promise.all([mutate(), revalidateStreamers()]).catch(() => undefined)
+      if (failedIds.length === 0) {
+        Notification.success({ title: `已删除 ${successCount} 个直播间` })
+      } else {
+        Notification.error({
+          title: `成功删除 ${successCount} 项,${failedIds.length} 项失败`,
+          content: '失败项已保留选中,请检查后端状态后重试。',
+        })
+      }
+    } finally {
+      inFlightRef.current = false
+      setBusy(false)
+      setBatchKind(null)
     }
   }
 
@@ -397,14 +439,14 @@ export default function StreamersPage() {
                   onClick={() => setLayout('grid')}
                   aria-label="网格视图"
                 >
-                  ▦ 网格
+                  <LayoutGrid size={14} aria-hidden="true" /> 网格
                 </button>
                 <button
                   className={layout === 'list' ? styles.segActive : ''}
                   onClick={() => setLayout('list')}
                   aria-label="列表视图"
                 >
-                  ☰ 列表
+                  <List size={14} aria-hidden="true" /> 列表
                 </button>
               </div>
             </div>
@@ -417,9 +459,24 @@ export default function StreamersPage() {
                 </span>
                 <span className={styles.batchSpacer} />
                 {canControl && (
-                  <Button size="small" loading={busy} disabled={isLoading} onClick={batchPause}>
-                    批量暂停
-                  </Button>
+                  <>
+                    <Button
+                      size="small"
+                      loading={batchKind === 'pause'}
+                      disabled={busy || actionBusy !== null || isLoading}
+                      onClick={batchPause}
+                    >
+                      批量暂停
+                    </Button>
+                    <Button
+                      size="small"
+                      loading={batchKind === 'resume'}
+                      disabled={busy || actionBusy !== null || isLoading}
+                      onClick={batchResume}
+                    >
+                      批量恢复
+                    </Button>
+                  </>
                 )}
                 {canEdit && (
                 <Popconfirm
@@ -427,7 +484,13 @@ export default function StreamersPage() {
                   content="此操作不可逆,删除结果将逐项反馈"
                   onConfirm={batchDelete}
                 >
-                  <Button size="small" disabled={busy || isLoading} type="danger" theme="borderless">
+                  <Button
+                    size="small"
+                    loading={batchKind === 'delete'}
+                    disabled={busy || actionBusy !== null || isLoading}
+                    type="danger"
+                    theme="borderless"
+                  >
                     批量删除
                   </Button>
                 </Popconfirm>

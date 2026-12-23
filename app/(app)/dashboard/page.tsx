@@ -2,11 +2,12 @@
 import React, { Suspense, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { useRouter } from '@/app/lib/nav'
-import { flushSync } from 'react-dom'
 import {
   Button,
+  Empty,
   Form,
   Avatar,
+  Spin,
   Toast,
   Notification,
   Typography,
@@ -18,6 +19,7 @@ import useSWR from 'swr'
 import { fetcher, put } from '@/app/lib/api-streamer'
 import useSWRMutation from 'swr/mutation'
 import { FormApi } from '@douyinfe/semi-ui/lib/es/form'
+import { focusFirstInvalidField, formatDashboardError } from '../../lib/fleet-config'
 import { useBiliUsers } from '../../lib/use-streamers'
 import { useMe } from '../../lib/use-me'
 import styles from '../../styles/dashboard.module.scss'
@@ -25,57 +27,22 @@ import PageHeader from '../components/PageHeader'
 
 // 注册各平台组件
 import { PlatformPanels } from '../../ui/plugins'
+import PlatformTabs from '../../ui/PlatformTabs'
 import Global from '../../ui/plugins/global'
 import Developer from '../../ui/plugins/developer'
 import LocalSecretsSheet, { ManagedConfigBanner, PairConfigBanner } from './LocalSecretsSheet'
 import AutoClip, { normalizeAutoClip } from '../../ui/plugins/auto-clip'
-import { autoClipError } from '../../lib/auto-clip'
 
 const TAB_GLOBAL = '1'
 const TAB_PLATFORM = '2'
 const TAB_DEVELOPER = '3'
 
-/** Semi 把校验错误按字段路径存成嵌套对象（{ user: { bili_cookie: '…' } }），拍平成 x-field-id 形式 */
-function errorFieldPaths(errors: unknown, prefix = ''): string[] {
-  if (!errors || typeof errors !== 'object' || Array.isArray(errors) || '$$typeof' in errors) {
-    return prefix ? [prefix] : []
-  }
-  return Object.entries(errors as Record<string, unknown>).flatMap(([k, v]) =>
-    errorFieldPaths(v, prefix ? `${prefix}.${k}` : k),
-  )
-}
-
-const fieldElement = (path: string) =>
-  document.querySelector<HTMLElement>(`.semi-form-field[x-field-id="${path}"]`)
-
 const Dashboard: React.FC = () => {
-const { data: entity, error, isLoading, mutate } = useSWR('/v1/configuration', fetcher)
-  const { trigger } = useSWRMutation('/v1/configuration', put)
+  const { data: entity, error, isLoading, mutate } = useSWR('/v1/configuration', fetcher)
+  const { trigger, isMutating } = useSWRMutation('/v1/configuration', put)
   const formRef = useRef<FormApi>(undefined)
-  // const [formKey, setFormKey] = useState(0); // 初始化一个key
-  // 触发表单重新挂载
-  // const remountForm = () => {
-  //     setFormKey((prevKey) => prevKey + 1); // 更新key的值
-  // };
-
-  // const [labelPosition, setLabelPosition] = useState<
-  //     "top" | "left" | "inset"
-  // >("inset");
-  // useEffect(() => {
-  //     const unRegister = registerMediaQuery(responsiveMap.lg, {
-  //         match: () => {
-  //             setLabelPosition("left");
-  //         },
-  //         unmatch: () => {
-  //             setLabelPosition("top");
-  //         },
-  //     });
-  //     return () => unRegister();
-  // }, []);
-
-  // useEffect(() => {
-  //     remountForm();
-  // }, [entity]);
+  const formHostRef = useRef<HTMLDivElement>(null)
+  const savingRef = useRef(false)
 
   const { biliUsers } = useBiliUsers()
   const { can, me } = useMe()
@@ -100,28 +67,34 @@ const { data: entity, error, isLoading, mutate } = useSWR('/v1/configuration', f
   // 切面板的 state 更新用 flushSync 同步提交，之后字段已可见，直接滚动、聚焦即可，
   // 不再需要「记一个待定位字段 → effect 里滚动再清掉」的中间 state。
   const handleSubmitFail = (errors: Record<string, unknown>) => {
-    const fields = errorFieldPaths(errors)
-      .map(path => ({ path, el: fieldElement(path) }))
-      .filter((f): f is { path: string; el: HTMLElement } => !!f.el)
-      .sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
-    const first = fields[0]
-    if (!first) return
-    const tab = first.el.closest<HTMLElement>('[data-tab]')?.dataset.tab
-    const platform = first.el.closest<HTMLElement>('[data-platform]')?.dataset.platform
-    flushSync(() => {
-      if (tab) setActiveTab(tab)
-      if (platform) setActivePlatform(platform)
+    focusFirstInvalidField(errors, formHostRef.current, {
+      onTab: setActiveTab,
+      onPlatform: setActivePlatform,
+      notify: (msg) => Toast.warning(msg),
     })
-    first.el.scrollIntoView({ block: 'center', behavior: 'smooth' })
-    first.el.querySelector<HTMLElement>('input, textarea')?.focus({ preventScroll: true })
-    Toast.warning(`有 ${fields.length} 项未通过校验，已定位到第一项`)
   }
 
   if (isLoading) {
-    return <>Loading</>
+    return (
+      <>
+        <PageHeader icon={<IconStar size="large" />} title="空间配置" />
+        <div style={{ padding: '64px 0', textAlign: 'center' }}>
+          <Spin size="large" />
+        </div>
+      </>
+    )
   }
   if (error) {
-    return <> error {JSON.stringify(error)}</>
+    return (
+      <>
+        <PageHeader icon={<IconStar size="large" />} title="空间配置" />
+        <div style={{ padding: '64px 0', textAlign: 'center' }}>
+          <Empty title="空间配置加载失败" description={formatDashboardError(error)}>
+            <Button onClick={() => mutate()}>重试</Button>
+          </Empty>
+        </div>
+      </>
+    )
   }
 
   const list = biliUsers?.map(item => {
@@ -135,10 +108,6 @@ const { data: entity, error, isLoading, mutate } = useSWR('/v1/configuration', f
       ),
     }
   })
-  // const handleSelectChange = (value) => {
-  //         let text = value === 'male' ? 'Hi male' : 'Hi female!';
-  //         formRef.current?.setValue('Note', text);
-  //     };
 
   return (
     <>
@@ -157,7 +126,10 @@ const { data: entity, error, isLoading, mutate } = useSWR('/v1/configuration', f
               </Button>
             )
           ) : editable && <Button
+            loading={isMutating}
+            disabled={isMutating}
             onClick={() => {
+              if (savingRef.current || isMutating) return
               formRef.current?.submitForm()
             }}
             icon={<IconPlusCircle />}
@@ -168,7 +140,7 @@ const { data: entity, error, isLoading, mutate } = useSWR('/v1/configuration', f
         }
       />
       {/* 页头下方占满剩余高度；每个 Tab 面板在内部滚动，页面本身不滚，「保存」始终可见 */}
-      <div className={styles.page}>
+      <div ref={formHostRef} className={styles.page}>
         {managedBy ? (
           <ManagedConfigBanner controller={managedBy} canEditSecrets={can('config.edit')} />
         ) : pair && me?.fleet_node ? (
@@ -178,8 +150,10 @@ const { data: entity, error, isLoading, mutate } = useSWR('/v1/configuration', f
           key={formKey}
           className={styles.form}
           initValues={entity}
-          disabled={!editable}
+          disabled={!editable || isMutating}
           onSubmit={async values => {
+            if (savingRef.current || isMutating) return
+            savingRef.current = true
             try {
               const payload = { ...values }
               if (payload.file_size === undefined || payload.file_size === '') {
@@ -210,16 +184,15 @@ const { data: entity, error, isLoading, mutate } = useSWR('/v1/configuration', f
               else payload.auto_clip = autoClip
               await trigger(payload)
               Toast.success('保存成功')
-            } catch (e: any) {
+            } catch (e: unknown) {
               // error handling
               Notification.error({
                 title: '保存失败',
-                content: <Typography style={{ maxWidth: 450 }}>{autoClipError(e)}</Typography>,
-                // theme: 'light',
-                // duration: 0,
+                content: <Typography style={{ maxWidth: 450 }}>{formatDashboardError(e)}</Typography>,
                 style: { width: 'min-content' },
               })
-              throw e
+            } finally {
+              savingRef.current = false
             }
           }}
           onSubmitFail={handleSubmitFail}
@@ -233,40 +206,14 @@ const { data: entity, error, isLoading, mutate } = useSWR('/v1/configuration', f
               </div>
             </TabPane>
             <TabPane tab="平台设置" itemKey={TAB_PLATFORM}>
-              {/* 左列平台列表 + 右栏选中平台的字段，两栏并排、各自独立滚动 */}
-              <div className={styles.platformLayout} data-tab={TAB_PLATFORM}>
-                <nav className={styles.platformNav} aria-label="平台列表">
-                  {PlatformPanels.map(p => (
-                    <button
-                      key={p.key}
-                      type="button"
-                      className={`${styles.platformNavItem} ${
-                        activePlatform === p.key ? styles.platformNavItemActive : ''
-                      }`}
-                      aria-pressed={activePlatform === p.key}
-                      onClick={() => setActivePlatform(p.key)}
-                    >
-                      {p.name}
-                    </button>
-                  ))}
-                </nav>
-                <div className={styles.platformBody}>
-                  {/* 所有平台的字段始终保持挂载，只用 hidden 切换显示。
-                      卸载会注销 Semi Form 字段状态，提交时仅剩挂载字段；后端 PUT /configuration
-                      整表覆盖保存，会清空其他平台的参数与凭据 */}
-                  {PlatformPanels.map(p => (
-                    <section
-                      key={p.key}
-                      className={styles.platformPanel}
-                      hidden={activePlatform !== p.key}
-                      aria-label={p.name}
-                      data-platform={p.key}
-                    >
-                      <p.Component entity={entity} list={list} bare />
-                    </section>
-                  ))}
-                </div>
-              </div>
+              {/* 所有平台的字段始终保持挂载，只用 hidden 切换显示，防止 PUT /configuration 清空未选中平台 */}
+              <PlatformTabs
+                panels={PlatformPanels}
+                activeKey={activePlatform}
+                onChange={setActivePlatform}
+                entity={entity}
+                list={list ?? []}
+              />
             </TabPane>
             <TabPane tab="开发者选项" itemKey={TAB_DEVELOPER}>
               <div className={styles.pane} data-tab={TAB_DEVELOPER}>

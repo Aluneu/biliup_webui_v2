@@ -17,7 +17,106 @@ import { type ClipFx, clipFx, fxSkips, needsPicturePass, fxPictureSize, hasOverl
 import { FxRenderer, frameKeyOf, presentedFrames } from "@/app/ui/editor/preview/fx";
 import { type ShaderUse, clipShader, shaderTime } from "@/app/lib/editor/core/visual/shaders";
 import { ShaderCanvas, whenRunner, shaderProblem } from "@/app/ui/editor/preview/shader";
-import { type MediaEl, type ScrubView, type PictureEl, pictureReady, FX_POOL, FX_CONTEXTS, setStyle, placeContent, px, previewSrc, wanted, reachable, SCRUB_SETTLE_MS, renderTimes, previewStats, playSeek } from "@/app/ui/editor/preview/compositor/media";
+import { type MediaEl, type ScrubView, type PictureEl, pictureReady, FX_POOL, FX_CONTEXTS, placeContent, px, previewSrc, wanted, reachable, SCRUB_SETTLE_MS, renderTimes, previewStats, playSeek } from "@/app/ui/editor/preview/compositor/media";
+
+export type IdleTaskHandle =
+  | { readonly kind: "idle"; readonly id: number }
+  | { readonly kind: "timeout"; readonly id: ReturnType<typeof setTimeout> };
+
+/** Schedule low-priority warm-up work with a setTimeout fallback when requestIdleCallback is unavailable (Safari < 18.4 / WebKitGTK). */
+export function scheduleIdleTask(cb: () => void, timeout = 3000): IdleTaskHandle {
+  if (typeof globalThis.requestIdleCallback === "function") {
+    return { kind: "idle", id: globalThis.requestIdleCallback(() => cb(), { timeout }) };
+  }
+  return { kind: "timeout", id: globalThis.setTimeout(cb, 200) };
+}
+
+/** Cancel a handle returned by scheduleIdleTask without throwing ReferenceError on WebKit. */
+export function cancelIdleTask(handle: IdleTaskHandle | undefined): void {
+  if (!handle) return;
+  if (handle.kind === "idle") {
+    if (typeof globalThis.cancelIdleCallback === "function") globalThis.cancelIdleCallback(handle.id);
+  } else {
+    globalThis.clearTimeout(handle.id);
+  }
+}
+
+/**
+ * Observe decoded frames presented by a <video>, using requestVideoFrameCallback when supported
+ * and falling back to requestAnimationFrame (while playing) + media events on older WebKit.
+ */
+export function observeVideoFrames(
+  video: HTMLVideoElement,
+  isLive: () => boolean,
+  onPresented: () => void,
+): () => void {
+  let disposed = false;
+  const active = () => !disposed && isLive();
+  if (typeof video.requestVideoFrameCallback === "function") {
+    let handle = 0;
+    const onFrame = () => {
+      if (!active()) return;
+      onPresented();
+      handle = video.requestVideoFrameCallback(onFrame);
+    };
+    handle = video.requestVideoFrameCallback(onFrame);
+    return () => {
+      disposed = true;
+      if (typeof video.cancelVideoFrameCallback === "function") video.cancelVideoFrameCallback(handle);
+    };
+  }
+  let lastTime = -1;
+  let raf = 0;
+  const stopRaf = () => {
+    if (raf && typeof globalThis.cancelAnimationFrame === "function") {
+      globalThis.cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  };
+  const bump = () => {
+    if (!active()) {
+      stopRaf();
+      return;
+    }
+    const ready = typeof video.readyState === "number" ? video.readyState >= 2 : true;
+    if (!ready) return;
+    const t = Number(video.currentTime);
+    if (t !== lastTime) {
+      lastTime = t;
+      onPresented();
+    }
+  };
+  const tick = () => {
+    raf = 0;
+    if (!active() || video.paused || video.ended) return;
+    bump();
+    if (typeof globalThis.requestAnimationFrame === "function") {
+      raf = globalThis.requestAnimationFrame(tick);
+    }
+  };
+  const startRaf = () => {
+    if (!raf && active() && !video.paused && !video.ended && typeof globalThis.requestAnimationFrame === "function") {
+      raf = globalThis.requestAnimationFrame(tick);
+    }
+  };
+  const listeners: ReadonlyArray<readonly [string, () => void]> = [
+    ["loadeddata", bump],
+    ["seeked", bump],
+    ["timeupdate", bump],
+    ["play", startRaf],
+    ["playing", startRaf],
+    ["pause", stopRaf],
+    ["ended", stopRaf],
+    ["emptied", stopRaf],
+  ];
+  for (const [ev, fn] of listeners) video.addEventListener(ev, fn);
+  if (!video.paused && !video.ended) startRaf();
+  return () => {
+    disposed = true;
+    stopRaf();
+    for (const [ev, fn] of listeners) video.removeEventListener(ev, fn);
+  };
+}
 
 /**
  * Issue #55: a clip's effects drawn by the shared renderer (past FX_CONTEXTS), copied into its own
@@ -37,6 +136,7 @@ export abstract class CompositorBase {
   protected recordingEffects = new Map<string,RecordingEffectsRenderer>();
   protected project: ProjectModel | undefined;
   protected readonly els = new Map<string, MediaEl>();
+  protected readonly frameObservers = new Map<string, () => void>();
   // Each media element sits in a box wrapper (D75), keyed like `els`.
   protected readonly boxes = new Map<string, HTMLDivElement>();
   protected readonly solids = new Map<string, HTMLDivElement>();
@@ -49,7 +149,7 @@ export abstract class CompositorBase {
   protected readonly graphicDocuments = new Map<string,string>();
   // Clip looks and effects (D136): each clip's compiled effects (by its effects' JSON), its WebGL
   // canvas over the hidden picture element, and its overlay (vignette, grain, bars).
-  protected readonly fxOf = new Map<string, { key: string; fx: ClipFx | undefined }>();
+  protected readonly fxOf = new Map<string, { key: string; value: ClipFx | undefined }>();
   protected readonly fxCanvas = new Map<string, FxRenderer>();
   protected readonly fxOverlay = new Map<string, { el: HTMLDivElement; html: string }>();
   protected readonly fxPool: Array<FxRenderer> = [];
@@ -63,7 +163,7 @@ export abstract class CompositorBase {
   protected fxBroken = false;
   // Shader effects (D213): a WebGPU canvas per clip that has one, and the "not drawn here" badges.
   protected readonly shaderCanvas = new Map<string, ShaderCanvas>();
-  protected readonly shaderOf = new Map<string, { key: string; use: ShaderUse | undefined }>();
+  protected readonly shaderOf = new Map<string, { key: string; value: ShaderUse | undefined }>();
   protected readonly shaderBadge = new Map<string, HTMLDivElement>();
   protected readonly offRunner: () => void;
   protected graphicSeq = 0;
@@ -105,10 +205,10 @@ export abstract class CompositorBase {
     playback.setFollower((f) => this.follow(f));
     setCurrentMix(this.mix);
     // Issue #55: the mix's AudioContext made while idle, not in the first frame of playback.
-    this.prepareIdle = requestIdleCallback(() => this.mix.prepare(), { timeout: 3000 });
+    this.prepareIdle = scheduleIdleTask(() => this.mix.prepare(), 3000);
     previewStats.compositors++;
   }
-  private prepareIdle: number;
+  private prepareIdle: IdleTaskHandle;
 
   destroy() {
     this.lifetime.abort();
@@ -127,7 +227,7 @@ export abstract class CompositorBase {
     this.clearOverlays();
     this.graphicCheck.clear();
     this.graphicDocuments.clear();
-    cancelIdleCallback(this.prepareIdle);
+    cancelIdleTask(this.prepareIdle);
     this.mix.destroy();
     setCurrentMix(undefined);
     clearTimeout(this.settleTimer);
@@ -166,6 +266,8 @@ export abstract class CompositorBase {
   }
 
   protected drop(id: string) {
+    this.frameObservers.get(id)?.();
+    this.frameObservers.delete(id);
     this.recordingEffects.get(id)?.dispose();this.recordingEffects.delete(id);
     const el = this.els.get(id);
     if (!el) return;
@@ -207,14 +309,18 @@ export abstract class CompositorBase {
     this.shaderBadge.delete(id);
   }
 
+  private memoEffects<T>(cache: Map<string, { key: string; value: T | undefined }>, item: Item, build: (item: Item) => T | undefined): T | undefined {
+    const key = item.effects?.length ? JSON.stringify(item.effects) : "";
+    const known = cache.get(item.id);
+    if (known && known.key === key) return known.value;
+    const value = key ? build(item) : undefined;
+    cache.set(item.id, { key, value });
+    return value;
+  }
+
   /** A clip's shader effect (D213), remade only when its effects change. */
   protected shaderUseOf(item: Item): ShaderUse | undefined {
-    const key = item.effects?.length ? JSON.stringify(item.effects) : "";
-    const known = this.shaderOf.get(item.id);
-    if (known && known.key === key) return known.use;
-    const use = key ? clipShader(item) : undefined;
-    this.shaderOf.set(item.id, { key, use });
-    return use;
+    return this.memoEffects(this.shaderOf, item, clipShader);
   }
 
   /**
@@ -271,17 +377,36 @@ export abstract class CompositorBase {
     const r = this.fxCanvas.get(id)!;
     this.fxCanvas.delete(id);
     r.canvas.remove();
+    r.onLost = undefined;
     r.onRestored = undefined;
     r.canvas.style.filter = "";
-    if (this.fxPool.length < FX_POOL && this.fxCanvas.size + this.fxPool.length < FX_CONTEXTS && !r.lost) this.fxPool.push(r);
+    if (this.fxPool.length < FX_POOL && this.fxCanvas.size + this.fxPool.length < FX_CONTEXTS && !r.disposed) this.fxPool.push(r);
     else r.dispose();
+  }
+
+  /** Whether any live WebGL2 context is transiently lost (skip synchronous new context creation mid-reset). */
+  protected hasLostWebGl(): boolean {
+    if (this.gpu?.lost || this.fxShared?.lost) return true;
+    if (this.fxPool.some((r) => r.lost)) return true;
+    for (const r of this.fxCanvas.values()) if (r.lost) return true;
+    return false;
   }
 
   /** Issue #55: a renderer of the preview's own (one WebGL context); a lost one counts for the tests and draws again when it's back. */
   protected newFxRenderer(): FxRenderer {
     const r = new FxRenderer();
     r.canvas.addEventListener("webglcontextlost", () => !r.disposed && previewStats.fxLost++);
+    r.canvas.addEventListener("webglcontextrestored", () => !r.disposed && this.render());
     return r;
+  }
+
+  protected ensureSharedFx(): FxRenderer {
+    if (!this.fxShared) {
+      this.fxShared = this.newFxRenderer();
+      this.fxShared.onLost = () => this.render();
+      this.fxShared.onRestored = () => this.render();
+    }
+    return this.fxShared;
   }
 
   /**
@@ -290,7 +415,7 @@ export abstract class CompositorBase {
    * a cut took several), pooled for the clip to take; past FX_CONTEXTS the shared one compiles them.
    */
   protected warmFx(item: Item) {
-    if (this.fxBroken || this.fxWarmed.has(item.id) || this.warmBudget <= 0) return;
+    if (this.fxBroken || this.fxWarmed.has(item.id) || this.warmBudget <= 0 || this.hasLostWebGl()) return;
     const media = this.project?.media.find((m) => m.id === item.media);
     const fx = fxSkips(media) ? undefined : this.effectsOf(item);
     if (!fx || !needsPicturePass(fx)) return;
@@ -303,14 +428,10 @@ export abstract class CompositorBase {
         r.warm(fx);
         this.fxPool.push(r);
       } else {
-        if (!this.fxShared) {
-          this.fxShared = this.newFxRenderer();
-          this.fxShared.onRestored = () => this.render();
-        }
-        this.fxShared.warm(fx);
+        this.ensureSharedFx().warm(fx);
       }
     } catch {
-      this.fxBroken = true;
+      if (!this.hasLostWebGl()) this.fxBroken = true;
     }
   }
 
@@ -338,12 +459,7 @@ export abstract class CompositorBase {
 
   /** A clip's compiled effects (D136), remade only when its effects change. */
   protected effectsOf(item: Item): ClipFx | undefined {
-    const key = item.effects?.length ? JSON.stringify(item.effects) : "";
-    const known = this.fxOf.get(item.id);
-    if (known && known.key === key) return known.fx;
-    const fx = key ? clipFx(item) : undefined;
-    this.fxOf.set(item.id, { key, fx });
-    return fx;
+    return this.memoEffects(this.fxOf, item, clipFx);
   }
 
   /**
@@ -356,9 +472,11 @@ export abstract class CompositorBase {
     const fx = fxSkips(media) ? undefined : this.effectsOf(item);
     const picture = !this.fxBroken && needsPicturePass(fx);
     let shown: HTMLElement = el;
+    const size = fxPictureSize(box, media?.probe);
+    const localFrame = Math.floor(frame) - start;
     // A shader effect (D213) runs first, on the picture; its canvas is then the picture.
     const use = fxSkips(media) ? undefined : this.shaderUseOf(item);
-    const shaded = this.drawShader(item, el, wrap, use, fxPictureSize(box, media?.probe), shaderTime(frame, start, fps));
+    const shaded = this.drawShader(item, el, wrap, use, size, shaderTime(frame, start, fps));
     const shaderCanvas = this.shaderCanvas.get(item.id)?.canvas;
     if (shaderCanvas) {
       placeContent(shaderCanvas, box, shaderCanvas.style.objectFit);
@@ -372,49 +490,52 @@ export abstract class CompositorBase {
     if (picture && fx) {
       let r = this.fxCanvas.get(item.id);
       let copy = this.fxCopies.get(item.id);
-      if (!r && !copy) {
+      if (!r && !copy && (this.fxPool.length > 0 || !this.hasLostWebGl())) {
         try {
           // Issue #55: a context of its own while there are few; past FX_CONTEXTS the shared one.
           if (this.fxPool.length || this.fxCanvas.size + this.fxPool.length < FX_CONTEXTS) {
             r = this.fxPool.pop() ?? this.newFxRenderer();
             r.canvas.className = "pv-fx-canvas";
             r.canvas.dataset.fx = item.id;
+            r.onLost = () => this.render();
             r.onRestored = () => this.render();
             r.drawn = false;
             this.fxCanvas.set(item.id, r);
             el.after(r.canvas);
           } else {
+            this.ensureSharedFx();
             const canvas = document.createElement("canvas");
             canvas.className = "pv-fx-canvas";
             canvas.dataset.fx = item.id;
             canvas.dataset.fxShared = "";
             canvas.style.visibility = "hidden";
-            if (!this.fxShared) {
-              this.fxShared = this.newFxRenderer();
-              this.fxShared.onRestored = () => this.render();
-            }
             copy = { canvas, ctx: canvas.getContext("2d")!, sig: "", drawn: false };
             this.fxCopies.set(item.id, copy);
             el.after(canvas);
           }
         } catch {
-          this.fxBroken = true;
-          return this.drawFx(item, el, wrap, box, opacity, frame, fps, start);
+          if (!this.hasLostWebGl()) {
+            this.fxBroken = true;
+            return this.drawFx(item, el, wrap, box, opacity, frame, fps, start);
+          }
         }
       }
-      const c = r ? r.canvas : copy!.canvas;
-      placeContent(c, box, c.style.objectFit);
-      c.style.opacity = el.style.opacity;
-      const size = fxPictureSize(box, media?.probe);
-      const t = (Math.floor(frame) - start) / fps;
-      const key = shaded ? undefined : this.fxOf.get(item.id)?.key;
-      const ok = pictureReady(el) && (r ? r.render(shaded ?? el, fx, size.w, size.h, t, 1, key) : this.drawShared(copy!, shaded ?? el, fx, size.w, size.h, t, key));
-      // Until the canvas has a picture (loading, a lost context, a source it can't read) the plain picture shows.
-      const drawn = ok || (r ? r.drawn && !r.lost : copy!.drawn && !this.fxShared?.lost);
-      el.style.visibility = drawn || shaded ? "hidden" : "";
-      c.style.visibility = drawn ? "" : "hidden";
-      if (shaded) shaded.style.visibility = drawn ? "hidden" : "";
-      if (drawn) shown = c;
+      if (r || copy) {
+        const c = r ? r.canvas : copy!.canvas;
+        placeContent(c, box, c.style.objectFit);
+        c.style.opacity = el.style.opacity;
+        const t = localFrame / fps;
+        const key = shaded ? undefined : this.fxOf.get(item.id)?.key;
+        const ok = pictureReady(el) && (r ? r.render(shaded ?? el, fx, size.w, size.h, t, 1, key) : this.drawShared(copy!, shaded ?? el, fx, size.w, size.h, t, key));
+        // Until the canvas has a picture (loading, a lost context, a source it can't read) the plain picture shows.
+        const drawn = ok || (r ? r.drawn && !r.lost : copy!.drawn && !this.fxShared?.lost);
+        el.style.visibility = drawn || shaded ? "hidden" : "";
+        c.style.visibility = drawn ? "" : "hidden";
+        if (shaded) shaded.style.visibility = drawn ? "hidden" : "";
+        if (drawn) shown = c;
+      } else {
+        el.style.visibility = shaded ? "hidden" : "";
+      }
     } else if (this.fxCanvas.has(item.id) || this.fxCopies.has(item.id)) {
       this.releaseFx(item.id);
       el.style.visibility = shaded ? "hidden" : "";
@@ -425,7 +546,7 @@ export abstract class CompositorBase {
     if (shown.style.filter !== blur) shown.style.filter = blur;
     if (shown !== el && el.style.filter) el.style.filter = "";
     // Vignette, grain and bars: core's HTML over the picture's visible part, with the clip's opacity.
-    const html = fx && hasOverlay(fx) ? fxOverlayInner(fx, visibleRect(box), Math.floor(frame) - start) : "";
+    const html = fx && hasOverlay(fx) ? fxOverlayInner(fx, visibleRect(box), localFrame) : "";
     let o = this.fxOverlay.get(item.id);
     if (!html) {
       if (o) {
@@ -488,13 +609,15 @@ export abstract class CompositorBase {
       video.addEventListener("loadeddata", () => this.drawsPicture(item.id) && this.render());
       // Issue #55: count presented frames (effects redraw per new frame); a paused clip's new frame draws.
       presentedFrames.set(video, 0);
-      const onFrame = () => {
-        if (!video.isConnected && this.els.get(video.dataset.item ?? "") !== video) return;
-        presentedFrames.set(video, (presentedFrames.get(video) ?? 0) + 1);
-        if (video.paused && this.drawsPicture(video.dataset.item ?? "")) this.render();
-        video.requestVideoFrameCallback(onFrame);
-      };
-      video.requestVideoFrameCallback(onFrame);
+      const stopFrames = observeVideoFrames(
+        video,
+        () => !this.lifetime.signal.aborted && (video.isConnected || this.els.get(video.dataset.item ?? item.id) === video),
+        () => {
+          presentedFrames.set(video, (presentedFrames.get(video) ?? 0) + 1);
+          if (video.paused && this.drawsPicture(video.dataset.item ?? item.id)) this.render();
+        },
+      );
+      this.frameObservers.set(item.id, stopFrames);
       // D222: its size is known now (whether macOS lifts it, until the scrub cache reads its colours).
       video.addEventListener("loadedmetadata", () => this.render());
       el = video;

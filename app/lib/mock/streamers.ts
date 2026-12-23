@@ -26,7 +26,7 @@ import { db, nextId, NOW_SEC, platformOf, STATUS } from './state'
 import type { InfoRow, StreamerRow } from './state'
 
 /** 演示站版本号，与 `core.ts` 的 `/v1/status`、`/v1/version` 保持一致 */
-const VERSION = 'v1.3.4'
+const VERSION = 'v1.5.1'
 
 /**
  * 平台筛选按钮的排序偏好：先按这个顺序排，`db` 里出现的其它平台（快手 / AfreecaTV …）

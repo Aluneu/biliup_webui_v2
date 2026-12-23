@@ -17,6 +17,7 @@
 import type { ClipBox } from "@/app/lib/editor/core/visual/box";
 import type { ClipFx } from "@/app/lib/editor/core/visual/fx";
 import { FxRenderer } from "@/app/ui/editor/preview/fx";
+import { compileProgram, createTexture2d, resizeRgba8Fbo, webgl2Available } from "@/app/ui/editor/preview/webgl";
 
 const VERTEX = `#version 300 es
 layout(location = 0) in vec2 aPos;
@@ -240,9 +241,9 @@ export class GpuCompositor {
   private readonly runs: Array<HTMLCanvasElement> = [];
   private run = 0;
   private readonly gl: WebGL2RenderingContext;
-  private program!: WebGLProgram;
-  private vao!: WebGLVertexArrayObject;
-  private quad!: WebGLBuffer;
+  private program: WebGLProgram | undefined;
+  private vao: WebGLVertexArrayObject | undefined;
+  private quad: WebGLBuffer | undefined;
   private u: Uniforms = {};
   // Each layer's last uploaded picture (`n`: its natural size), kept while the layer is drawn.
   private readonly textures = new Map<string, { tex: WebGLTexture; key: string; source?: GpuPicture["source"] | undefined; n: { w: number; h: number }; mip: boolean }>();
@@ -252,12 +253,14 @@ export class GpuCompositor {
   private heldSince: number | undefined;
   private fx: FxRenderer | undefined;
   private used = new Set<string>();
+  private usedBlur = false;
+  private usedMask = false;
   private canvasSize = { w: 1, h: 1 };
   // Canvas px per device px, and its inverse.
   private px = 1;
   private k = 1;
   private placeKey = "";
-  private blurProgram!: WebGLProgram;
+  private blurProgram: WebGLProgram | undefined;
   private bu: Uniforms = {};
   // Whole-canvas targets for a layer drawn in steps (blurs), made at the backing size when needed.
   private targets: Array<{ tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number }> = [];
@@ -266,53 +269,95 @@ export class GpuCompositor {
   private maskCanvas: OffscreenCanvas | undefined;
   /** The context is lost: the preview draws on the DOM path until it's back. */
   lost = false;
+  /** Disposed on purpose (its context lost by us, not taken away). */
+  disposed = false;
+  onLost: (() => void) | undefined;
   onRestored: (() => void) | undefined;
 
   private readonly parent: HTMLElement;
+
+  private resetHandles(clearPrograms = true) {
+    this.textures.clear();
+    this.fxTargets.clear();
+    this.targets = [];
+    this.maskTex = undefined;
+    this.maskCanvas = undefined;
+    this.fx = undefined;
+    if (clearPrograms) {
+      this.program = undefined;
+      this.blurProgram = undefined;
+      this.vao = undefined;
+      this.quad = undefined;
+    }
+  }
+
+  private readonly onContextLost = (e: Event) => {
+    e.preventDefault();
+    this.lost = true;
+    this.heldSince = undefined;
+    this.used.clear();
+    this.usedBlur = false;
+    this.usedMask = false;
+    this.resetHandles();
+    this.hideAllRuns();
+    if (!this.disposed) this.onLost?.();
+  };
+
+  private readonly onContextRestored = () => {
+    if (this.disposed) return;
+    this.resetHandles(false);
+    try {
+      this.init();
+      this.lost = false;
+      this.onRestored?.();
+    } catch {
+      this.lost = true;
+    }
+  };
 
   constructor(parent: HTMLElement) {
     this.parent = parent;
     this.surface = new OffscreenCanvas(1, 1);
     this.canvas = this.runCanvas(0);
     const gl = this.surface.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: false });
-    if (!gl) throw new Error("WebGL2 isn't available");
+    if (!gl) {
+      for (const c of this.runs) c.remove();
+      this.runs.length = 0;
+      throw new Error("WebGL2 isn't available");
+    }
     this.gl = gl;
-    this.init();
-    this.surface.addEventListener("webglcontextlost", (e) => {
-      e.preventDefault();
+    this.surface.addEventListener("webglcontextlost", this.onContextLost);
+    this.surface.addEventListener("webglcontextrestored", this.onContextRestored);
+    if (gl.isContextLost?.()) {
       this.lost = true;
-    });
-    this.surface.addEventListener("webglcontextrestored", () => {
-      this.lost = false;
-      this.textures.clear();
-      this.fxTargets.clear();
-      this.init();
-      this.onRestored?.();
-    });
+    } else {
+      try {
+        this.init();
+      } catch (err) {
+        if (gl.isContextLost?.()) {
+          this.lost = true;
+        } else {
+          this.dispose();
+          throw err;
+        }
+      }
+    }
   }
 
   private init() {
     const gl = this.gl;
-    const shader = (type: number, src: string) => {
-      const s = gl.createShader(type)!;
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`compositor: ${gl.getShaderInfoLog(s)}`);
-      return s;
-    };
-    const program = gl.createProgram()!;
-    gl.attachShader(program, shader(gl.VERTEX_SHADER, VERTEX));
-    gl.attachShader(program, shader(gl.FRAGMENT_SHADER, FRAGMENT));
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`compositor: ${gl.getProgramInfoLog(program)}`);
+    const program = compileProgram(gl, VERTEX, FRAGMENT, "compositor");
     this.program = program;
     this.u = {};
     for (const name of ["uRect", "uBacking", "uK", "uTex", "uSolid", "uColour", "uBox", "uRadius", "uImg", "uEdge", "uOpacity", "uWipe", "uIris", "uPx", "uFlipY", "uSoft", "uGamut", "uMasked", "uMask", "uBackingF"]) this.u[name] = gl.getUniformLocation(program, name);
-    const blur = gl.createProgram()!;
-    gl.attachShader(blur, shader(gl.VERTEX_SHADER, BLUR_VERTEX));
-    gl.attachShader(blur, shader(gl.FRAGMENT_SHADER, BLUR_FRAGMENT));
-    gl.linkProgram(blur);
-    if (!gl.getProgramParameter(blur, gl.LINK_STATUS)) throw new Error(`compositor: ${gl.getProgramInfoLog(blur)}`);
+    let blur: WebGLProgram;
+    try {
+      blur = compileProgram(gl, BLUR_VERTEX, BLUR_FRAGMENT, "compositor");
+    } catch (err) {
+      gl.deleteProgram?.(program);
+      this.program = undefined;
+      throw err;
+    }
     this.blurProgram = blur;
     this.bu = {};
     for (const name of ["uTex", "uDir", "uSigma"]) this.bu[name] = gl.getUniformLocation(blur, name);
@@ -330,11 +375,7 @@ export class GpuCompositor {
   }
 
   static available(): boolean {
-    try {
-      return !!document.createElement("canvas").getContext("webgl2");
-    } catch {
-      return false;
-    }
+    return webgl2Available();
   }
 
   /** The backing size for a placement (k capped: a zoomed-in preview isn't drawn past 2 device px per canvas px). */
@@ -355,6 +396,8 @@ export class GpuCompositor {
     this.k = k;
     this.px = 1 / k;
     this.used = new Set();
+    this.usedBlur = false;
+    this.usedMask = false;
     this.bindOwn();
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -365,8 +408,8 @@ export class GpuCompositor {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.surface.width, this.surface.height);
-    gl.useProgram(this.program);
-    gl.bindVertexArray(this.vao);
+    gl.useProgram(this.program ?? null);
+    gl.bindVertexArray(this.vao ?? null);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.uniform2f(this.u.uBacking!, this.surface.width, this.surface.height);
@@ -379,16 +422,9 @@ export class GpuCompositor {
   }
 
   private texture(id: string) {
-    const gl = this.gl;
     let t = this.textures.get(id);
     if (!t) {
-      const tex = gl.createTexture()!;
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      t = { tex, key: "", n: { w: 0, h: 0 }, mip: false };
+      t = { tex: createTexture2d(this.gl, this.gl.LINEAR), key: "", n: { w: 0, h: 0 }, mip: false };
       this.textures.set(id, t);
     }
     return t;
@@ -430,23 +466,12 @@ export class GpuCompositor {
     const gl = this.gl;
     let t = this.fxTargets.get(id);
     if (!t) {
-      const tex = gl.createTexture()!;
-      t = { tex, fbo: gl.createFramebuffer()!, w: 0, h: 0 };
+      t = { tex: gl.createTexture()!, fbo: gl.createFramebuffer()!, w: 0, h: 0 };
       this.fxTargets.set(id, t);
     }
     if (t.w !== w || t.h !== h) {
-      t.w = w;
-      t.h = h;
       t.drawn = false;
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, t.tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
+      resizeRgba8Fbo(gl, t, w, h);
     }
     return t;
   }
@@ -590,6 +615,7 @@ export class GpuCompositor {
     const outer = (p.blur ?? 0) * this.k;
     if (p.mask) this.drawMask(p.mask);
     if (inner < 0.3 && outer < 0.3) return this.blit(p, src, true, p.opacity, !!p.mask);
+    this.usedBlur = true;
     let from = src;
     if (inner >= 0.3) {
       // Transparent past the picture's own edges (not reaching its box's), as the browser's CSS blur: its edges fade.
@@ -628,19 +654,7 @@ export class GpuCompositor {
       t = { tex: gl.createTexture()!, fbo: gl.createFramebuffer()!, w: 0, h: 0 };
       this.targets[i] = t;
     }
-    if (t.w !== w || t.h !== h) {
-      t.w = w;
-      t.h = h;
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, t.tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
-    }
+    if (t.w !== w || t.h !== h) resizeRgba8Fbo(gl, t, w, h);
     return t;
   }
 
@@ -665,7 +679,7 @@ export class GpuCompositor {
     const gl = this.gl;
     const a = this.targets[i]!;
     const tmp = this.target(2);
-    gl.useProgram(this.blurProgram);
+    gl.useProgram(this.blurProgram ?? null);
     gl.disable(gl.BLEND);
     gl.uniform1i(this.bu.uTex!, 0);
     gl.uniform1f(this.bu.uSigma!, sigma);
@@ -681,6 +695,7 @@ export class GpuCompositor {
 
   /** A reveal shape's coverage into the mask texture (unit 1), even-odd and antialiased. */
   private drawMask(rings: NonNullable<GpuPicture["mask"]>) {
+    this.usedMask = true;
     const gl = this.gl;
     const w = this.surface.width;
     const h = this.surface.height;
@@ -696,15 +711,7 @@ export class GpuCompositor {
     }
     ctx.fillStyle = "#fff";
     ctx.fill("evenodd");
-    if (!this.maskTex) {
-      this.maskTex = gl.createTexture()!;
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    }
+    if (!this.maskTex) this.maskTex = createTexture2d(gl, gl.NEAREST, gl.TEXTURE1);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -719,7 +726,7 @@ export class GpuCompositor {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, src.tex);
     if (clipped) this.clip(p.box, p.wipe, p.iris);
-    else this.clip({ x: -1e5, y: -1e5, w: 2e5, h: 2e5 }, undefined, undefined);
+    else this.clip(EVERYWHERE, undefined, undefined);
     gl.uniform1i(this.u.uMasked!, masked ? 1 : 0);
     gl.uniform1i(this.u.uSolid!, 0);
     const img = src.img;
@@ -793,36 +800,94 @@ export class GpuCompositor {
   end() {
     const gl = this.gl;
     for (let i = this.run; i < this.runs.length; i++) this.hideRun(i);
-    for (const [id, t] of [...this.textures]) {
-      if (this.used.has(id)) continue;
-      gl.deleteTexture(t.tex);
-      this.textures.delete(id);
+    if (!this.lost && !gl.isContextLost?.()) {
+      for (const [id, t] of [...this.textures]) {
+        if (this.used.has(id)) continue;
+        gl.deleteTexture(t.tex);
+        this.textures.delete(id);
+      }
+      for (const [id, t] of [...this.fxTargets]) {
+        if (this.used.has(id)) continue;
+        gl.deleteTexture(t.tex);
+        gl.deleteFramebuffer(t.fbo);
+        this.fxTargets.delete(id);
+      }
     }
-    for (const [id, t] of [...this.fxTargets]) {
-      if (this.used.has(id)) continue;
-      gl.deleteTexture(t.tex);
-      gl.deleteFramebuffer(t.fbo);
-      this.fxTargets.delete(id);
-    }
+    if (!this.usedBlur && this.targets.length) this.releaseTargets();
+    if (!this.usedMask && this.maskTex) this.releaseMask();
   }
 
   private hideRun(i: number) {
     const c = this.runs[i]!;
     if (c.style.visibility === "hidden") return;
     c.style.visibility = "hidden";
-    (c.getContext("bitmaprenderer") as ImageBitmapRenderingContext).transferFromImageBitmap(null);
+    (c.getContext("bitmaprenderer") as ImageBitmapRenderingContext | null)?.transferFromImageBitmap(null);
+  }
+
+  private hideAllRuns() {
+    this.run = 0;
+    for (let i = 0; i < this.runs.length; i++) this.hideRun(i);
+  }
+
+  private releaseTargets() {
+    const gl = this.gl;
+    if (!this.lost && !gl.isContextLost?.()) {
+      for (const t of this.targets) {
+        if (!t) continue;
+        gl.deleteTexture(t.tex);
+        gl.deleteFramebuffer(t.fbo);
+      }
+    }
+    this.targets = [];
+  }
+
+  private releaseMask() {
+    const gl = this.gl;
+    if (this.maskTex && !this.lost && !gl.isContextLost?.()) {
+      gl.deleteTexture(this.maskTex);
+    }
+    this.maskTex = undefined;
+    this.maskCanvas = undefined;
   }
 
   /** Nothing drawn (every layer back on the DOM path). */
   clear() {
+    this.hideAllRuns();
     if (this.lost) return;
-    this.run = 0;
     this.used = new Set();
+    this.usedBlur = false;
+    this.usedMask = false;
     this.end();
+    this.fx?.dispose();
+    this.fx = undefined;
   }
 
   dispose() {
-    this.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    if (this.disposed) return;
+    this.disposed = true;
+    this.surface.removeEventListener("webglcontextlost", this.onContextLost);
+    this.surface.removeEventListener("webglcontextrestored", this.onContextRestored);
+    const gl = this.gl;
+    const live = !this.lost && !gl.isContextLost?.();
+    if (live) {
+      for (const t of this.textures.values()) gl.deleteTexture(t.tex);
+      for (const t of this.fxTargets.values()) {
+        gl.deleteTexture(t.tex);
+        gl.deleteFramebuffer(t.fbo);
+      }
+    }
+    this.releaseTargets();
+    this.releaseMask();
+    this.fx?.dispose();
+    if (live) {
+      if (this.quad) gl.deleteBuffer(this.quad);
+      if (this.vao) gl.deleteVertexArray(this.vao);
+      if (this.program) gl.deleteProgram(this.program);
+      if (this.blurProgram) gl.deleteProgram(this.blurProgram);
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+    this.resetHandles();
     for (const c of this.runs) c.remove();
+    this.runs.length = 0;
   }
 }

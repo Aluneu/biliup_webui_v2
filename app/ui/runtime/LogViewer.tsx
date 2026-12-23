@@ -5,8 +5,89 @@ import { Button, Spin, Typography, Tabs, TabPane, Toast } from '@douyinfe/semi-u
 import { IconRefresh, IconClear, IconSave } from '@douyinfe/semi-icons'
 import RuntimeHeader from './RuntimeHeader'
 import dc from '@/app/ui/data-card.module.scss'
-import { revalidateMe } from '@/app/lib/api-streamer'
+import { API_BASE, handleResponse, revalidateMe } from '@/app/lib/api-streamer'
 import { appendLogMessage } from '@/app/lib/log-buffer'
+
+export interface LocationLike {
+  protocol: string
+  host: string
+}
+
+function normalizeApiBase(apiBase: string): string {
+  return apiBase.trim().replace(/\/+$/, '')
+}
+
+/**
+ * 与 `use-live-rates.ts` 一致的地址推导：配置了 `NEXT_PUBLIC_API_SERVER` 时无论开发或生产跨源均优先指向它，
+ * 未配置时按当前页面 `window.location` 同源推导，避免开发未配环境变量时拼出 `"undefined/v1/ws/logs"`。
+ */
+export function buildLogSocketUrl(
+  activeTab: string,
+  apiBase: string = API_BASE,
+  location: LocationLike = window.location
+): string {
+  const query = `?file=${encodeURIComponent(activeTab)}.log`
+  const base = normalizeApiBase(apiBase)
+  if (base) {
+    if (/^https?:\/\//i.test(base)) {
+      const wsBase = base.replace(/^https?/i, (m) => (m.toLowerCase() === 'https' ? 'wss' : 'ws'))
+      return `${wsBase}/v1/ws/logs${query}`
+    }
+    if (/^wss?:\/\//i.test(base)) {
+      return `${base}/v1/ws/logs${query}`
+    }
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+    if (base.startsWith('//')) {
+      return `${protocol}${base}/v1/ws/logs${query}`
+    }
+    if (base.startsWith('/')) {
+      return `${protocol}//${location.host}${base}/v1/ws/logs${query}`
+    }
+  }
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${protocol}//${location.host}/v1/ws/logs${query}`
+}
+
+export function buildLogDownloadUrl(activeTab: string, apiBase: string = API_BASE): string {
+  const fileName = `${encodeURIComponent(activeTab)}.log`
+  const base = normalizeApiBase(apiBase)
+  return base ? `${base}/static/${fileName}` : `/static/${fileName}`
+}
+
+export async function downloadLogFile(
+  activeTab: string,
+  {
+    apiBase = API_BASE,
+    fetchImpl = fetch,
+    onBlobDownload,
+  }: {
+    apiBase?: string
+    fetchImpl?: typeof fetch
+    onBlobDownload?: (blob: Blob, fileName: string) => void
+  } = {}
+): Promise<void> {
+  const fileName = `${activeTab}.log`
+  const url = buildLogDownloadUrl(activeTab, apiBase)
+  const res = await fetchImpl(url, { credentials: 'include' })
+  await handleResponse(res)
+  const blob = await res.blob()
+  if (onBlobDownload) {
+    onBlobDownload(blob, fileName)
+    return
+  }
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    const a = document.createElement('a')
+    a.href = objectUrl
+    a.download = fileName
+    a.rel = 'noopener'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+  }
+}
 
 // 日志内容组件
 interface LogContentProps {
@@ -56,12 +137,14 @@ const LogContent = ({ logs, isLoading }: LogContentProps) => {
         minHeight: 320,
         overflow: 'auto',
         padding: 14,
-        backgroundColor: 'var(--semi-color-fill-0)',
-        borderRadius: 8,
+        backgroundColor: 'var(--biliup-bg-canvas)',
+        border: '1px solid var(--biliup-border-subtle)',
+        borderRadius: 'var(--biliup-radius-md)',
         whiteSpace: 'pre-wrap',
         wordBreak: 'break-all',
-        fontFamily: 'ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace',
-        fontSize: 12.5,
+        fontFamily: 'var(--biliup-font-mono)',
+        fontSize: 'var(--biliup-type-caption)',
+        fontVariantNumeric: 'tabular-nums',
         lineHeight: 1.7,
       }}
     >
@@ -84,6 +167,7 @@ export default function LogViewer() {
   const [logs, setLogs] = useState<string[]>([])
   const [isConnected, setIsConnected] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
+  const [downloading, setDownloading] = useState(false)
   const [activeTab, setActiveTab] = useState('ds_update')
   // 每加一就重建一次 WebSocket(「刷新」按钮);切换 Tab 也会重建
   const [connectSeq, setConnectSeq] = useState(0)
@@ -98,14 +182,23 @@ export default function LogViewer() {
   // effect 只负责订阅外部系统:建立连接、把消息写进 state、清理时关闭。
   // 上一条连接由 cleanup 关闭,不再需要用 ref 手动跟踪。
   useEffect(() => {
-    const isDev = process.env.NODE_ENV === 'development'
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const server = isDev
-      ? process.env.NEXT_PUBLIC_API_SERVER?.replace(/^http/, 'ws')
-      : `${protocol}//${window.location.host}`
-    const wsUrl = `${server}/v1/ws/logs?file=${activeTab}.log`
+    const wsUrl = buildLogSocketUrl(activeTab)
 
-    const ws = new WebSocket(wsUrl)
+    let ws: WebSocket
+    try {
+      ws = new WebSocket(wsUrl)
+    } catch {
+      let cancelled = false
+      queueMicrotask(() => {
+        if (cancelled) return
+        setIsConnected(false)
+        setIsLoading(false)
+        Toast.error('连接错误，请重试')
+      })
+      return () => {
+        cancelled = true
+      }
+    }
 
     ws.onopen = () => {
       setIsConnected(true)
@@ -148,10 +241,29 @@ export default function LogViewer() {
     setConnectSeq((n) => n + 1)
   }
   const handleClear = () => setLogs([])
+  const handleDownload = () => {
+    if (downloading) return
+    setDownloading(true)
+    downloadLogFile(activeTab)
+      .catch((e: unknown) => {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (msg !== 'Unauthorized') {
+          Toast.error(`下载日志失败：${msg}`)
+        }
+      })
+      .finally(() => setDownloading(false))
+  }
 
   const actions = (
     <>
-      <Button icon={<IconSave />} onClick={() => (window.location.href = `/static/${activeTab}.log`)} type="primary" theme="solid" size="small">
+      <Button
+        icon={<IconSave />}
+        loading={downloading}
+        onClick={handleDownload}
+        type="primary"
+        theme="solid"
+        size="small"
+      >
         {isMobile ? null : '下载'}
       </Button>
       <Button icon={<IconRefresh />} onClick={handleRefresh} theme="light" size="small">
@@ -171,12 +283,12 @@ export default function LogViewer() {
       <RuntimeHeader active="logs" actions={actions}/>
       <div className={dc.content}>
         <div className={dc.card} style={{ padding: 16 }}>
-          <Tabs type="line" activeKey={activeTab} onChange={handleTabChange}>
+          <Tabs type="line" keepDOM={false} activeKey={activeTab} onChange={handleTabChange}>
             <TabPane tab="主程序运行日志" itemKey="ds_update">
-              <LogContent logs={logs} isLoading={isLoading} />
+              {activeTab === 'ds_update' ? <LogContent logs={logs} isLoading={isLoading} /> : null}
             </TabPane>
             <TabPane tab="biliup下载和上传日志" itemKey="download">
-              <LogContent logs={logs} isLoading={isLoading} />
+              {activeTab === 'download' ? <LogContent logs={logs} isLoading={isLoading} /> : null}
             </TabPane>
           </Tabs>
         </div>

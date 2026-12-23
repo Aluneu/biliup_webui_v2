@@ -3,6 +3,8 @@ import React, { useEffect, useMemo, useRef } from 'react'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 import { formatInUnit, rateUnit, readRateSeries, useLiveRates, type RateSeries } from '@/app/lib/use-live-rates'
+import { formatClock } from '@/app/lib/utils'
+import { mountResponsiveUPlot, positionCursorReadout, rollingXRange, seriesMax } from './uplot-utils'
 import styles from './rate-chart.module.scss'
 
 /**
@@ -36,31 +38,52 @@ interface Props {
   overlay?: boolean
 }
 
-const FONT = '11px system-ui, -apple-system, "Segoe UI", sans-serif'
+const FALLBACK_FONT_FAMILY =
+  '-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif'
 
-/** 读 Semi 主题变量。`--semi-green-5` 是 `r,g,b` 三元组，方便拼半透明填充。 */
-function themeColor(name: string, fallback: string): string {
-  if (typeof document === 'undefined') return fallback
-  const v = getComputedStyle(document.body).getPropertyValue(name).trim()
-  return v || fallback
-}
-const lineColor = () => `rgba(${themeColor('--semi-green-5', '59,179,70')}, 1)`
-const fillColor = () => `rgba(${themeColor('--semi-green-5', '59,179,70')}, 0.16)`
-const gridColor = () => themeColor('--semi-color-border', 'rgba(28,31,35,0.08)')
-const axisColor = () => themeColor('--semi-color-text-2', 'rgba(28,31,35,0.62)')
-
-function pad2(n: number): string {
-  return n < 10 ? `0${n}` : String(n)
-}
-function hhmmss(sec: number): string {
-  const d = new Date(sec * 1000)
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+/** 从宿主元素读取设计 Token，保证在 `/replay` 暗色 `.cinema` 容器等局部暗域内自动适配。 */
+function readThemeVar(host: HTMLElement | null, name: string): string {
+  if (typeof document === 'undefined') return ''
+  const target = host && host.isConnected ? host : document.documentElement
+  return getComputedStyle(target).getPropertyValue(name).trim()
 }
 
-function seriesMax(u: uPlot): number {
-  let max = 0
-  for (const v of u.data[1] ?? []) if (v !== null && v !== undefined && v > max) max = v
-  return max
+function themeColor(host: HTMLElement | null, name: string, fallback: string): string {
+  return readThemeVar(host, name) || fallback
+}
+
+function colorWithAlpha(color: string, alpha: number, fallback: string): string {
+  const hex = color.match(/^#([0-9a-f]{6})$/i)
+  if (hex) {
+    const n = parseInt(hex[1], 16)
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
+  }
+  const rgb = color.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i)
+  if (rgb) return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha})`
+  return fallback
+}
+
+function createThemeColors(host: HTMLElement) {
+  const lineColor = () => {
+    const direct = readThemeVar(host, '--biliup-status-ok')
+    if (direct) return direct
+    return `rgba(${themeColor(host, '--biliup-status-ok-rgb', '30, 126, 52')}, 1)`
+  }
+  const fillColor = () => {
+    const direct = readThemeVar(host, '--biliup-status-ok')
+    if (direct) return colorWithAlpha(direct, 0.16, 'rgba(30, 126, 52, 0.16)')
+    return `rgba(${themeColor(host, '--biliup-status-ok-rgb', '30, 126, 52')}, 0.16)`
+  }
+  const gridColor = () =>
+    readThemeVar(host, '--biliup-border-subtle') ||
+    readThemeVar(host, '--semi-color-border') ||
+    'rgba(0, 0, 0, 0.08)'
+  const axisColor = () =>
+    readThemeVar(host, '--biliup-text-tertiary') ||
+    readThemeVar(host, '--semi-color-text-2') ||
+    '#6e6e73'
+  const axisFont = `11px ${themeColor(host, '--biliup-font-sans', FALLBACK_FONT_FAMILY)}`
+  return { lineColor, fillColor, gridColor, axisColor, axisFont }
 }
 
 /** Y 轴从 0 起，顶上留 15% 余量；全 0 时给 1 免得刻度退化 */
@@ -69,17 +92,15 @@ function yRange(u: uPlot): uPlot.Range.MinMax {
   return [0, max > 0 ? max * 1.15 : 1]
 }
 
-/** 横轴始终是「最新一点往前 windowSec 秒」：只有几个点时曲线从右端往左长，不会先铺满再压缩 */
-function xRange(windowSec: number) {
-  return (u: uPlot): uPlot.Range.MinMax => {
-    const xs = u.data[0]
-    const end = xs && xs.length > 0 ? xs[xs.length - 1] : Date.now() / 1000
-    return [end - windowSec, end]
-  }
-}
-
-function buildOptions(variant: RateChartVariant, width: number, height: number, windowMs: number): uPlot.Options {
+function buildOptions(
+  variant: RateChartVariant,
+  width: number,
+  height: number,
+  windowMs: number,
+  host: HTMLElement
+): uPlot.Options {
   const spark = variant === 'sparkline'
+  const { lineColor, fillColor, gridColor, axisColor, axisFont } = createThemeColors(host)
   return {
     width,
     height,
@@ -95,7 +116,7 @@ function buildOptions(variant: RateChartVariant, width: number, height: number, 
     },
     select: { show: false, left: 0, top: 0, width: 0, height: 0 },
     scales: {
-      x: { time: true, range: xRange(windowMs / 1000) },
+      x: { time: true, range: rollingXRange(windowMs / 1000) },
       y: { range: yRange },
     },
     series: [
@@ -117,16 +138,16 @@ function buildOptions(variant: RateChartVariant, width: number, height: number, 
             stroke: axisColor,
             grid: { stroke: gridColor, width: 1 },
             ticks: { stroke: gridColor, width: 1, size: 4 },
-            font: FONT,
+            font: axisFont,
             size: 22,
             gap: 4,
-            values: (_u, splits) => splits.map(hhmmss),
+            values: (_u, splits) => splits.map(formatClock),
           },
           {
             stroke: axisColor,
             grid: { stroke: gridColor, width: 1 },
             ticks: { show: false },
-            font: FONT,
+            font: axisFont,
             size: 58,
             gap: 6,
             // 四格等分、0 在底
@@ -169,7 +190,7 @@ function Plot({
     const readout = readoutRef.current
     if (!host) return
     const width = Math.max(1, Math.floor(host.clientWidth))
-    const opts = buildOptions(variant, width, height, windowMs)
+    const opts = buildOptions(variant, width, height, windowMs, host)
     // hover 读数：直接写 DOM，不走 React 状态（mousemove 频率高，不值得重渲染）
     opts.hooks = {
       setCursor: [
@@ -183,29 +204,17 @@ function Plot({
           const x = u.data[0][idx]
           const y = u.data[1][idx]
           const text = y === null || y === undefined ? '—' : formatInUnit(y, rateUnit(seriesMax(u)))
-          readout.textContent = `${hhmmss(x)} · ${text}`
-          readout.hidden = false
-          // 跟着光标左右走，不出图区
-          const plotLeft = u.bbox.left / (window.devicePixelRatio || 1)
-          const left = plotLeft + Math.min(Math.max(0, u.cursor.left ?? 0), Math.max(0, u.bbox.width / (window.devicePixelRatio || 1) - readout.offsetWidth))
-          readout.style.transform = `translateX(${Math.round(left)}px)`
+          positionCursorReadout(u, readout, `${formatClock(x)} · ${text}`, true)
         },
       ],
     }
     // 初始数据直接从共享历史读（import 异步、props 可能已经过时），随后的更新走下面那个 effect
     const initial = readRateSeries(id, windowMs, Date.now())
-    const plot = new uPlot(opts, [initial.xs, initial.ys], host)
-    plotRef.current = plot
-    const ro = new ResizeObserver(() => {
-      const w = Math.floor(host.clientWidth)
-      if (w > 0 && w !== plot.width) plot.setSize({ width: w, height })
-    })
-    ro.observe(host)
+    const mounted = mountResponsiveUPlot(host, readout, opts, [initial.xs, initial.ys], height)
+    plotRef.current = mounted.plot
     return () => {
-      ro.disconnect()
-      plot.destroy()
+      mounted.dispose()
       plotRef.current = null
-      if (readout) readout.hidden = true
     }
   }, [id, windowMs, variant, height])
 

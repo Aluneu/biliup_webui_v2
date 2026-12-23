@@ -2,10 +2,12 @@
 import { Button, Pagination, Table, Typography } from '@douyinfe/semi-ui'
 import { SortOrder } from '@douyinfe/semi-ui/lib/es/table'
 import useSWR from 'swr'
-import { fetcher, FileList } from '@/app/lib/api-streamer'
+import { API_BASE, fetcher, FileList } from '@/app/lib/api-streamer'
 import { useState, useSyncExternalStore } from 'react'
 import dynamic from 'next/dynamic'
 import Link from '@/app/lib/nav'
+import { usePathname } from 'next/navigation'
+import { useRouter } from '@/app/lib/nav'
 import { humDate } from '@/app/lib/utils'
 import { formatSize } from '@/app/lib/use-dashboard'
 import { sessionUrl, type SessionDetail } from '@/app/lib/sessions'
@@ -14,11 +16,21 @@ import dc from '@/app/ui/data-card.module.scss'
 import { FormDialog } from '@/app/ui/shell'
 import styles from './page.module.scss'
 import RevealFileButton from '@/app/ui/RevealFileButton'
+import type { LiveType } from '@/app/ui/Player'
 import { useMe } from '@/app/lib/use-me'
 
 const Players = dynamic(() => import('@/app/ui/Player'), {
   ssr: false,
 })
+
+/** 按录像文件名后缀推导播放器管线：文件名本身可能包含直播标题里的 `#` / `?`，直接匹配末尾扩展名 */
+export function recordingMediaType(fileName: string | null | undefined): LiveType | undefined {
+  const clean = (fileName ?? '').trim()
+  if (/\.flv$/i.test(clean)) return 'flv'
+  if (/\.(?:ts|m2ts|mts)$/i.test(clean)) return 'mpegts'
+  if (/\.m3u8$/i.test(clean)) return 'hls'
+  return undefined
+}
 const PAGE_SIZE_KEY = 'biliup:recording-files-page-size'
 const PAGE_SIZES = [10, 20, 50, 100]
 let volatilePageSize: number | undefined
@@ -46,6 +58,8 @@ export default function FilesTab({ sessionId = null }: { sessionId?: number | nu
   const sourceIds = source?.kind === 'group' ? source.members?.map(member => member.source_session_id) ?? [] : sessionId ? [sessionId] : []
   const files = (data ?? []).filter(file => !sessionId || allFiles || sourceIds.includes(file.session_id ?? -1))
   const { can } = useMe()
+  const pathname = usePathname()
+  const router = useRouter()
   const [fileName, setFileName] = useState<string>()
   const [visible, setVisible] = useState(false)
   const pageSize = useSyncExternalStore(subscribePageSize, pageSizeSnapshot, () => 10)
@@ -93,7 +107,13 @@ export default function FilesTab({ sessionId = null }: { sessionId?: number | nu
               href={replay(record)}
               onClick={event => {
                 if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-                event.preventDefault(); window.history.pushState(null, '', replay(record))
+                event.preventDefault()
+                const target = replay(record)
+                if (pathname === '/workbench' && target.startsWith('/workbench?')) {
+                  window.history.pushState(null, '', target)
+                } else {
+                  router.push(target)
+                }
               }}
               className={styles.replayLink}
               title="打开这一场的回看页，定位到这个文件的开头；可以拖到整场任意位置"
@@ -144,7 +164,13 @@ export default function FilesTab({ sessionId = null }: { sessionId?: number | nu
       <FormDialog title={fileName} immersive visible={visible} onCancel={() => setVisible(false)}>
         <div className={styles.playerStage}>
           {/* 文件名常带直播标题，里面的 #、% 不编码会被当成片段 / 转义，请求到的不是这个文件 */}
-          <Players url={(process.env.NEXT_PUBLIC_API_SERVER ?? '') + '/static/' + encodeURIComponent(fileName ?? '')} />
+          {visible && fileName ? (
+            <Players
+              credentialed
+              type={recordingMediaType(fileName)}
+              url={`${API_BASE}/static/${encodeURIComponent(fileName)}`}
+            />
+          ) : null}
         </div>
       </FormDialog>
     </>
