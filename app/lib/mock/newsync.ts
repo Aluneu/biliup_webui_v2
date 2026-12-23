@@ -19,15 +19,17 @@ const DEMO_SHARE_SECRET = 'demo-share-secret'
 /**
  * 剪辑项目库的演示工程（仅静态展示用）。
  * 结构与上游 ProjectSummary 一致：{id, session_id, name, revision, created_at, updated_at}。
- * 时间戳相对 NOW_SEC 生成，避免"1970 年"这类破绽。
+ * 时间戳相对 NOW_SEC 生成；注意前端 `new Date()` 按毫秒解析，所以要 ×1000，
+ * 否则会显示成 1970 年。
  */
+const NOW_MS = NOW_SEC * 1000
 const DEMO_PROJECTS = [
-  { id: 101, session_id: 5101, name: '老番茄 8 月 24 日直播 · 精剪版', revision: 12, created_at: NOW_SEC - 86400 * 3, updated_at: NOW_SEC - 3600 * 2 },
-  { id: 102, session_id: 5102, name: '周末游戏实况 · 高能名场面合集', revision: 8, created_at: NOW_SEC - 86400 * 6, updated_at: NOW_SEC - 86400 * 1 },
-  { id: 103, session_id: 5103, name: '王者荣耀排位 · 五杀回放', revision: 5, created_at: NOW_SEC - 86400 * 9, updated_at: NOW_SEC - 86400 * 3 },
-  { id: 104, session_id: null, name: '新品开箱 Vlog · 待复盘', revision: 3, created_at: NOW_SEC - 86400 * 12, updated_at: NOW_SEC - 86400 * 7 },
-  { id: 105, session_id: 5105, name: '天涯明月刀 · 帮派战高光', revision: 21, created_at: NOW_SEC - 86400 * 15, updated_at: NOW_SEC - 86400 * 10 },
-  { id: 106, session_id: null, name: 'DNF 手游 · 副本速通解说', revision: 2, created_at: NOW_SEC - 86400 * 20, updated_at: NOW_SEC - 86400 * 18 },
+  { id: 101, session_id: 5101, name: '老番茄 8 月 24 日直播 · 精剪版', revision: 12, created_at: NOW_MS - 86400e3 * 3, updated_at: NOW_MS - 3600e3 * 2 },
+  { id: 102, session_id: 5102, name: '周末游戏实况 · 高能名场面合集', revision: 8, created_at: NOW_MS - 86400e3 * 6, updated_at: NOW_MS - 86400e3 * 1 },
+  { id: 103, session_id: 5103, name: '王者荣耀排位 · 五杀回放', revision: 5, created_at: NOW_MS - 86400e3 * 9, updated_at: NOW_MS - 86400e3 * 3 },
+  { id: 104, session_id: null, name: '新品开箱 Vlog · 待复盘', revision: 3, created_at: NOW_MS - 86400e3 * 12, updated_at: NOW_MS - 86400e3 * 7 },
+  { id: 105, session_id: 5105, name: '天涯明月刀 · 帮派战高光', revision: 21, created_at: NOW_MS - 86400e3 * 15, updated_at: NOW_MS - 86400e3 * 10 },
+  { id: 106, session_id: null, name: 'DNF 手游 · 副本速通解说', revision: 2, created_at: NOW_MS - 86400e3 * 20, updated_at: NOW_MS - 86400e3 * 18 },
 ]
 
 export const newsyncHandlers: MockHandler[] = [

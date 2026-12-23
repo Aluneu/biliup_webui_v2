@@ -34,6 +34,8 @@ const PROTECTED = [
   'app/lib/demo-auth.ts',
   'app/(app)/workbench/DemoEditor.tsx',
   'app/(app)/workbench/demo-editor.module.css',
+  'app/(app)/workbench/page.tsx',
+  'app/(app)/workbench/projects/page.tsx',
   'app/(app)/status/platform.module.scss',
   'app/styles/globals.css',
   'public/jassub',
